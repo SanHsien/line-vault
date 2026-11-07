@@ -332,11 +332,16 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         return True
 
     def _send_cors_headers(self) -> None:
-        # Only the server's own origin is ever echoed back; there is no wildcard grant.
+        # The header value is always a constant from the allow-list, never the request's own
+        # bytes (so no CR/LF or odd casing can reach the response); no wildcard grant.
         origin = self.headers.get("Origin")
-        if origin is not None and origin.strip().lower() in {f"http://{h}" for h in self._allowed_hosts()}:
-            self.send_header("Access-Control-Allow-Origin", origin.strip())
-            self.send_header("Vary", "Origin")
+        if origin is not None:
+            wanted = origin.strip().lower()
+            for allowed in sorted(f"http://{h}" for h in self._allowed_hosts()):
+                if wanted == allowed:
+                    self.send_header("Access-Control-Allow-Origin", allowed)
+                    self.send_header("Vary", "Origin")
+                    break
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 

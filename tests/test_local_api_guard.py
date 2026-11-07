@@ -97,3 +97,65 @@ def test_wildcard_cors_is_never_sent(api):
     for path in ("/", "/api/status", "/api/chats"):
         _, headers, _ = api("GET", path)
         assert headers.get("access-control-allow-origin") != "*"
+
+
+class _HeaderSink:
+    """Just enough of a request handler to run `_send_cors_headers` without a socket."""
+
+    def __init__(self, port: int, origin: str | None):
+        from line_vault.server import VaultRequestHandler
+
+        self._cls = VaultRequestHandler
+        self.sent: list[tuple[str, str]] = []
+        self.headers = {} if origin is None else {"Origin": origin}
+        self.server = type("S", (), {"server_address": ("127.0.0.1", port)})()
+
+    def send_header(self, name: str, value: str) -> None:
+        self.sent.append((name, value))
+
+    def run(self) -> dict[str, str]:
+        self._cls._send_cors_headers(self)  # type: ignore[arg-type]
+        return dict(self.sent)
+
+    def _allowed_hosts(self) -> set[str]:
+        return self._cls._allowed_hosts(self)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://127.0.0.1:8123\r\nSet-Cookie: pwn=1",
+        "http://127.0.0.1:8123\nX-Injected: 1",
+        "http://127.0.0.1:8123\rX-Injected: 1",
+        "https://evil.example",
+        "http://127.0.0.1:8124",
+        "null",
+        "",
+    ],
+)
+def test_cors_header_never_echoes_origin_outside_allow_list(origin):
+    sent = _HeaderSink(8123, origin).run()
+    assert "Access-Control-Allow-Origin" not in sent
+    for name, value in sent.items():
+        assert "\r" not in name + value and "\n" not in name + value
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("http://127.0.0.1:8123", "http://127.0.0.1:8123"),
+        ("http://localhost:8123", "http://localhost:8123"),
+        ("http://[::1]:8123", "http://[::1]:8123"),
+        # Case and surrounding whitespace in the request must not leak into the response.
+        ("  HTTP://LOCALHOST:8123 ", "http://localhost:8123"),
+        ("HTTP://127.0.0.1:8123", "http://127.0.0.1:8123"),
+    ],
+)
+def test_cors_header_is_the_allow_list_constant_not_the_request_value(origin, expected):
+    sent = _HeaderSink(8123, origin).run()
+    assert sent["Access-Control-Allow-Origin"] == expected
+    assert sent["Vary"] == "Origin"
+
+
+def test_no_origin_header_sends_no_allow_origin():
+    assert "Access-Control-Allow-Origin" not in _HeaderSink(8123, None).run()
