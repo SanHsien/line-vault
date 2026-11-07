@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/SanHsien/line-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/SanHsien/line-vault/actions/workflows/ci.yml)
 [![Platform: Windows 11 / 10 Only](https://img.shields.io/badge/Platform-Windows%2011%20%2F%2010%20Only-0078D4?logo=windows&logoColor=white)](README.md)
-[![Version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-success.svg)](pyproject.toml)
+[![Latest release](https://img.shields.io/github/v/release/SanHsien/line-vault)](https://github.com/SanHsien/line-vault/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **Windows 11 / 10 原生純圖形化（Pure GUI）LINE 本地對話與防過期媒體管理中心**  
@@ -88,7 +88,7 @@ LINE 電腦版使用者最常面臨的致命痛點：
 ## 📦 發布與版本管理策略 (Release Policy)
 
 - **單一主幹直接提交**：維護改動直接提交至 `main` 主分支，不建立冗餘功能分支。
-- **保持單一最新標籤**：版本採用語意化版本 `1.0.0`，發布時使用單一最新 Release / Tag `v1.0.0`，新版發布時自動覆蓋或清理舊標籤，保持倉庫極簡潔淨。
+- **保持單一最新標籤**：版本採用語意化版本（唯一來源是 `line_vault/__init__.py` 的 `__version__`），發布時使用單一最新 Release / Tag，新版發布時自動覆蓋或清理舊標籤，保持倉庫極簡潔淨。
 
 ---
 

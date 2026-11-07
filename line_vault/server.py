@@ -237,6 +237,12 @@ class VaultAutoUpdater:
                 continue
 
 
+# Failures an analysis or text import can legitimately hit: bad input (ValueError), database
+# trouble (sqlite3.Error) and file I/O (OSError). Anything else is a program defect and is
+# allowed to surface instead of being reported as an ordinary 500.
+EXPECTED_ANALYSIS_ERRORS = (ValueError, sqlite3.Error, OSError)
+
+
 class VaultRequestHandler(BaseHTTPRequestHandler):
     """Request handler implementing static asset serving and REST API endpoints."""
 
@@ -306,12 +312,37 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             return None
         return fullpath
 
+    def _allowed_hosts(self) -> set[str]:
+        port = self.server.server_address[1]
+        return {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+
+    def _guard_request(self) -> bool:
+        """Refuse requests whose Host or Origin is not this loopback server itself.
+
+        A foreign Origin means a web page in the user's browser is calling us (CSRF / cross-site
+        reads); a foreign Host means DNS rebinding. Requests without an Origin header (address
+        bar, curl, MCP clients) are unaffected. Returns False after sending a 403.
+        """
+        hosts = self._allowed_hosts()
+        host = (self.headers.get("Host") or "").strip().lower()
+        origin = self.headers.get("Origin")
+        if host not in hosts or (origin is not None and origin.strip().lower() not in {f"http://{h}" for h in hosts}):
+            self._send_error("Forbidden: request is not from this local server", status=403)
+            return False
+        return True
+
     def _send_cors_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Only the server's own origin is ever echoed back; there is no wildcard grant.
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.strip().lower() in {f"http://{h}" for h in self._allowed_hosts()}:
+            self.send_header("Access-Control-Allow-Origin", origin.strip())
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
     def do_OPTIONS(self) -> None:
+        if not self._guard_request():
+            return
         self.send_response(204)
         self._send_cors_headers()
         self.end_headers()
@@ -339,6 +370,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:
+        if not self._guard_request():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
@@ -407,6 +440,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 )
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     rel_data = json.loads(resp.read().decode("utf-8"))
+                if not isinstance(rel_data, dict):
+                    raise ValueError("unexpected release payload")
                 tag_name = str(rel_data.get("tag_name") or f"v{APP_VERSION}")
                 latest_ver = tag_name.lstrip("vV") or APP_VERSION
                 has_update = _parse_semver(latest_ver) > _parse_semver(APP_VERSION)
@@ -436,7 +471,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     "published_at": published_at,
                     "release_notes": body_notes[:1000],
                 })
-            except Exception as exc:
+            except (OSError, ValueError, http.client.HTTPException) as exc:
                 return self._send_json({
                     "status": "offline",
                     "current_version": APP_VERSION,
@@ -540,6 +575,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         return self._send_error("Not Found", status=404)
 
     def do_DELETE(self) -> None:
+        if not self._guard_request():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -556,6 +593,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         return self._send_error("Not Found", status=404)
 
     def do_POST(self) -> None:
+        if not self._guard_request():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -631,7 +670,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if monitored and auto_analyze:
                 try:
                     self.analyzer.analyze_chat(chat_id)
-                except Exception as exc:
+                except EXPECTED_ANALYSIS_ERRORS as exc:
                     updated["analysis_error"] = str(exc)
 
             return self._send_json(updated)
@@ -682,7 +721,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 )
                 stats = self.db.get_dashboard_stats()
                 return self._send_json({"success": True, "import_result": res, "stats": stats})
-            except Exception as exc:
+            except EXPECTED_ANALYSIS_ERRORS as exc:
                 return self._send_error(str(exc), status=500)
 
         # POST /api/analyze/<chat_id>
@@ -696,7 +735,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 return self._send_json(insight)
             except ValueError as ve:
                 return self._send_error(str(ve), status=404)
-            except Exception as exc:
+            except EXPECTED_ANALYSIS_ERRORS as exc:
                 return self._send_error(str(exc), status=500)
 
         # POST /api/analyze-all
@@ -710,7 +749,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 try:
                     res = self.analyzer.analyze_chat(c["chat_id"], lang=lang)
                     results.append(res)
-                except Exception as exc:
+                except EXPECTED_ANALYSIS_ERRORS as exc:
                     errors.append({"chat_id": c["chat_id"], "error": str(exc)})
             return self._send_json({"analyzed_count": len(results), "insights": results, "errors": errors})
 

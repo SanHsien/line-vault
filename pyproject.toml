@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "line-vault"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Windows 11 LINE local chat/media management, anti-expiration permanent archiving, FTS5 search, and AI monitoring/suggestions"
 readme = "README.md"
 authors = [
@@ -59,3 +59,6 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.setuptools.dynamic]
+version = { attr = "line_vault.__version__" }

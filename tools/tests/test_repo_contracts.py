@@ -31,6 +31,8 @@ FORBIDDEN_PATTERNS = [
     re.compile(r"\beval\s*\("),
     re.compile(r"\bexec\s*\("),
     re.compile(r"except\s+Exception\s*:\s*pass"),
+    # AGENTS.md: catch explicit exception types; a blanket handler hides program defects.
+    re.compile(r"except\s+(?:Exception|BaseException)\b"),
 ]
 
 
@@ -75,3 +77,41 @@ def test_ci_workflow_contracts():
     assert "windows-latest" in ci_text
     assert "permissions:" in ci_text
     assert "contents: read" in ci_text
+
+
+def _package_version() -> str:
+    init_text = (REPO_ROOT / "line_vault" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
+    assert match, "line_vault/__init__.py must define __version__"
+    return match.group(1)
+
+
+def test_version_has_a_single_source():
+    """`__version__` is the only place a version number is written by hand."""
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    project_section = pyproject.split("[project]", 1)[1].split("\n[", 1)[0]
+    assert not re.search(r"^version\s*=", project_section, re.MULTILINE), "pyproject.toml must not hardcode a version"
+    assert re.search(r'^dynamic\s*=\s*\[[^\]]*"version"', pyproject, re.MULTILINE)
+    assert re.search(r'^version\s*=\s*\{\s*attr\s*=\s*"line_vault\.__version__"\s*\}', pyproject, re.MULTILINE)
+
+    release_script = (REPO_ROOT / "tools" / "build_release.ps1").read_text(encoding="utf-8")
+    assert not re.search(r'\$Version\s*=\s*"\d', release_script), "build_release.ps1 must not default to a literal version"
+
+    version = _package_version()
+    static_dir = REPO_ROOT / "line_vault" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    stale = sorted({v for v in re.findall(r"(?<![\w.])v?(\d+\.\d+\.\d+)(?![\w.])", index_html) if v != version})
+    assert stale == [], f"index.html carries versions other than {version}: {stale}"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    assert not re.search(r'\|\|\s*"\d+\.\d+\.\d+"', app_js), "app.js must not fall back to a literal version"
+
+
+def test_docs_do_not_hardcode_a_release_version():
+    """Docs say 'single latest Release/Tag' without a version, so they cannot go stale."""
+    names = ("README.md", "README.en.md", "AGENTS.md", "CONTRIBUTING.md", "docs/DEVELOPMENT.md")
+    offenders = []
+    for name in names:
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        for match in re.finditer(r"(?<![\w.])v?\d+\.\d+\.\d+(?![\w.])", text):
+            offenders.append(f"{name}: {match.group(0)}")
+    assert offenders == [], f"Hardcoded release versions in docs: {offenders}"

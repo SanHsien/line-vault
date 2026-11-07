@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version = ""
 )
 
 Set-StrictMode -Version Latest
@@ -8,6 +8,15 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repoRoot
+
+# The version has one source: __version__ in line_vault/__init__.py.
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $initText = Get-Content -LiteralPath (Join-Path $repoRoot "line_vault\__init__.py") -Raw
+    if ($initText -notmatch '__version__\s*=\s*"([^"]+)"') {
+        throw "Cannot read __version__ from line_vault\__init__.py"
+    }
+    $Version = $Matches[1]
+}
 
 $venvPython = Join-Path $repoRoot ".venv\Scripts\python.exe"
 if ((Test-Path -LiteralPath $venvPython) -and (& $venvPython -m PyInstaller --version 2>$null)) {

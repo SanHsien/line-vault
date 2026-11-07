@@ -87,7 +87,7 @@ python tools\check_dependency_freshness.py
 ## 5. 發布與版本管理策略 (Release Policy)
 
 - **直接提交至 main**：本專案所有功能與修復直接提交至 `main` 主分支，不建立長期 feature 分支。
-- **單一最新標籤**：語意化版本 `1.0.0`，全倉庫維持單一最新 Release / Tag（`v1.0.0`），發布時清理或覆蓋舊標籤。
+- **單一最新標籤**：語意化版本（唯一來源是 `line_vault/__init__.py` 的 `__version__`），全倉庫維持單一最新 Release / Tag，發布時清理或覆蓋舊標籤。
 
 ## 6. 相關指引連結
 

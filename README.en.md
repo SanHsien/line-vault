@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/SanHsien/line-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/SanHsien/line-vault/actions/workflows/ci.yml)
 [![Platform: Windows 11 / 10 Only](https://img.shields.io/badge/Platform-Windows%2011%20%2F%2010%20Only-0078D4?logo=windows&logoColor=white)](README.en.md)
-[![Version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-success.svg)](pyproject.toml)
+[![Latest release](https://img.shields.io/github/v/release/SanHsien/line-vault)](https://github.com/SanHsien/line-vault/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **Windows 11 / 10 Native Pure GUI LINE Local Chat & Anti-Expiration Media Vault**  
@@ -88,7 +88,7 @@ LINE Desktop users frequently face critical frustrations:
 ## 📦 Release & Versioning Policy
 
 - **Direct Push to Main**: All development and maintenance changes are committed directly to `main` without feature branches.
-- **Single Latest Release/Tag**: Releases follow Semantic Versioning `1.0.0`, maintaining only a single latest release/tag (`v1.0.0`) on GitHub to ensure a clean repository lifecycle.
+- **Single Latest Release/Tag**: Releases follow Semantic Versioning (the single source is `__version__` in `line_vault/__init__.py`), maintaining only a single latest release/tag on GitHub to ensure a clean repository lifecycle.
 
 ---
 

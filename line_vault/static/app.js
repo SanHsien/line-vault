@@ -1274,7 +1274,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch("/api/about");
       if (res.ok) {
         const info = await res.json();
-        if (aboutVersion) aboutVersion.textContent = `v${info.version || "1.0.0"}`;
+        if (aboutVersion) aboutVersion.textContent = `v${info.version || ""}`;
         if (aboutAuthor) aboutAuthor.textContent = info.author || "SanHsien";
         if (aboutLicense) aboutLicense.textContent = info.license || "MIT License";
         if (aboutRepoLink) {
@@ -1323,7 +1323,7 @@ document.addEventListener("DOMContentLoaded", () => {
             <div style="font-weight:700;color:${statusColor};margin-bottom:4px;">
               ${data.has_update ? "🚀 發現新版本！" : "✅ 目前已是最新版本"}
             </div>
-            <div>目前版本：<b>v${escapeHtml(data.current_version || "1.4.3")}</b> ｜ 最新版本：<b>v${escapeHtml(data.latest_version || data.current_version || "1.4.3")}</b></div>
+            <div>目前版本：<b>v${escapeHtml(data.current_version || "")}</b> ｜ 最新版本：<b>v${escapeHtml(data.latest_version || data.current_version || "")}</b></div>
             <div style="color:var(--text-muted);margin-top:4px;">${escapeHtml(data.message || (data.has_update ? "請點擊右方綠色按鈕一鍵下載最新版。" : "您的 LINE Vault 處於最新狀態。"))}</div>
           `;
         }

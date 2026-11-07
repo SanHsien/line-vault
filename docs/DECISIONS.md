@@ -105,7 +105,7 @@
   3. `fetch_update_asset()` 會在送出請求前再驗證一次 URL，以 1 MiB 分塊讀取，超過 `MAX_UPDATE_DOWNLOAD_BYTES`（512 MiB）或 `Content-Length` 超限即中止。
   4. 端點捕獲 `URLError`、`http.client.HTTPException`、`TimeoutError`、`OSError`、`ValueError`，以結構化 500 回應。
 - **後果**：前端不需改動（`app.js` 送的是 `/api/check-update` 回傳的 `download_exe_url`，恰為本專案 release 資產）。`tests/test_update_download_security.py` 以性質測試釘住：各種偽造主機、他人 repo、非 release 路徑、私有位址與控制字元都被拒；真實本機 302 不會被跟隨到 loopback 服務；超大回應被拒。
-- **未驗證 / 殘留**：本機沒有 CodeQL CLI，告警是否被 CodeQL 重新掃描後關閉要等推上 `main` 看（路線圖「近期」第一列）。本端點仍可被任何網頁用 CORS `*` 觸發，那是另一個缺口（路線圖「近期」第二列），不在本 ADR 範圍。
+- **後續驗證**：2026-11-08 `gh api repos/SanHsien/line-vault/code-scanning/alerts/12` 回 `state: fixed`（`fixed_at` 2026-11-02T03:06:26Z），CodeQL 重新掃描後已關閉告警；該端點能被任何網頁觸發的缺口由 ADR-010 處理。
 
 ---
 
@@ -115,6 +115,16 @@
 - **背景**：`CLAUDE.md`、`GEMINI.md` 只是指向 `AGENTS.md` 的入口，核心提醒（純 GUI、直推 `main`、單一 Release、媒體不破圖、完成前跑 `dev_check` 與 `test_product`）`AGENTS.md` 都有。
 - **決策**：刪除這兩個檔，`tools/check_links.py`、`tools/tests/test_repo_contracts.py` 的清單同步移除。維護者授權決定。
 - **後果**：代理的指令只有一處要維護；沒有遺失內容。
+
+---
+
+## ADR-010: 本機 REST API 只服務本機自己的 Origin 與 Host
+
+- **狀態**：已採用 (Accepted)
+- **背景**：伺服器只綁 `127.0.0.1`，但每個回應都送 `Access-Control-Allow-Origin: *`，且全程式沒有 Origin 或 Host 驗證（依程式碼判斷，未實測利用）：使用者瀏覽任何網頁時，該網頁可對 `127.0.0.1:8765` 讀取聊天資料並呼叫 `POST /api/shutdown`、`DELETE /api/chats/<id>`、`POST /api/download-update`；DNS rebinding 同理。
+- **決策**：`VaultRequestHandler._guard_request()` 在 `do_GET`／`do_POST`／`do_DELETE`／`do_OPTIONS` 一開始執行：`Host` 必須恰為 `127.0.0.1:<port>`、`localhost:<port>` 或 `[::1]:<port>`；若帶 `Origin`，必須是上述三者的 `http://` 形式。不符一律回 403，且不送任何 CORS 標頭。`_send_cors_headers()` 不再送 `*`，只在 Origin 是本機自己時原樣回送。沒有 Origin 的請求（網址列、curl、MCP 客戶端）不受影響；前端 `app.js` 的 fetch 寫法不需改。
+- **後果**：`tests/test_local_api_guard.py` 以性質測試釘住：外站 Origin 的讀取、寫入、預檢都得 403 且無 `Access-Control-Allow-Origin`；錯誤 Host（含 `127.0.0.1.evil.example`、別的埠）得 403；本機自己的 Host 與 Origin 正常；任何路徑都不送 `*`。`SECURITY.md` 的本機防護原則補第 4 條。
+- **未涵蓋 / 殘留**：同一台機器上其他程式本來就能直接連 loopback，這個守衛不防本機程序；`--host` 綁到非 loopback 位址的情境不在支援範圍。同日一併把 `server.py` 的 5 處 `except Exception` 收斂為明確型別（`EXPECTED_ANALYSIS_ERRORS`＝`ValueError`、`sqlite3.Error`、`OSError`，更新檢查則為 `OSError`、`ValueError`、`http.client.HTTPException`），契約測試 `tools/tests/test_repo_contracts.py` 現在擋 `except Exception`／`except BaseException`；程式缺陷（例如 `TypeError`）不再被包成一般 500，會直接浮現。
 
 ---
 

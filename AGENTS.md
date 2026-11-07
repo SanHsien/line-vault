@@ -10,7 +10,7 @@
 - `origin` 是 `SanHsien/line-vault`（預設分支 `main`）。
 - 開發與完整驗收環境為 **Windows 11 + PowerShell**。
 - **純 GUI 產品架構原則**：使用者明確要求「改純 GUI 介面，不使用 CLI」。因此本專案不提供指令列子命令，雙擊 `start_line_vault.bat` 或執行 `pythonw -m line_vault` 直接啟動獨立視窗桌面應用程式，所有功能均需能在圖形介面內完整操作。
-- **提交與發布策略**：維護與新功能直接提交至 `main` 主分支，不建立分支；發布採用單一最新 Release / Tag（`v1.0.0`），自動清理或覆蓋舊標籤，保持倉庫極簡潔淨。
+- **提交與發布策略**：維護與新功能直接提交至 `main` 主分支，不建立分支；發布採用單一最新 Release / Tag（版本號唯一來源是 `line_vault/__init__.py` 的 `__version__`），自動清理或覆蓋舊標籤，保持倉庫極簡潔淨。
 
 ## 硬性邊界
 
