@@ -153,3 +153,7 @@ pwsh -NoProfile -File tools\test_product.ps1
 ## 📄 授權條款
 
 本專案採用 [MIT License](LICENSE) 開源授權。
+
+---
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/SanHsien)
