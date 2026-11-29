@@ -97,8 +97,16 @@ def launch_gui(
     if not no_window:
         _cleanup_stale_instance_on_port(host, port)
 
+    import socket
+
+    port_busy = False
+    if port > 0:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.3)
+            port_busy = probe.connect_ex((host, port)) == 0
+
     try:
-        server = create_server(vault_dir=v_dir, host=host, port=port)
+        server = create_server(vault_dir=v_dir, host=host, port=0 if port_busy else port)
     except OSError:
         # Port still in use by another application; bind to any available ephemeral port
         server = create_server(vault_dir=v_dir, host=host, port=0)

@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -983,6 +984,17 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             return
 
 
+class _ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that refuses to co-bind an already-occupied port on Windows."""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def create_server(
     vault_dir: Path | str | None = None,
     host: str = "127.0.0.1",
@@ -1019,7 +1031,7 @@ def create_server(
     BoundHandler.analyzer = analyzer
     BoundHandler.static_dir = static_dir
 
-    server = ThreadingHTTPServer((host, port), BoundHandler)
+    server = _ExclusiveThreadingHTTPServer((host, port), BoundHandler)
     server.last_heartbeat_time = time.time()
     server.has_active_client = False
     server.shutdown_requested = False

@@ -1879,3 +1879,15 @@ def test_help_buttons_and_concept_modal():
     assert 'HELP_TOPICS' in app_js
     assert 'openConceptHelp' in app_js
     assert 'cached_pending' in app_js
+
+
+def test_create_server_refuses_occupied_port(tmp_path):
+    """Ensure create_server does not co-bind a port already owned by another local service."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        busy_port = holder.getsockname()[1]
+        with pytest.raises(OSError):
+            create_server(vault_dir=tmp_path / "v", host="127.0.0.1", port=busy_port)
