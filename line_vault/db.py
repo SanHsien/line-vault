@@ -477,8 +477,6 @@ class VaultDB:
             return 0
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         rows_to_insert = []
-        chats_to_touch: dict[str, int] = {}
-        fts_rows = []
 
         for m in messages_data:
             m_id = str(m.get("message_id") or "")
@@ -500,13 +498,16 @@ class VaultDB:
                 m_id, c_id, s_id, s_name, ts_ms, c_type, text,
                 m_status, f_name, meta_str, bm, now_iso,
             ))
-            if c_id:
-                chats_to_touch[c_id] = max(chats_to_touch.get(c_id, 0), ts_ms)
-            if self.has_fts5:
-                fts_rows.append((m_id, c_id, text, s_name, f_name))
+
+        if not rows_to_insert:
+            return 0
 
         with self._lock, self._conn:
             cur = self._conn.cursor()
+            # Serialize the comparison with other writers, including other connections.
+            if not self._conn.in_transaction:
+                cur.execute("BEGIN IMMEDIATE;")
+            prior = self._batch_message_state(cur, rows_to_insert)
             cur.executemany(
                 """
                 INSERT INTO messages (
@@ -517,10 +518,22 @@ class VaultDB:
                 ON CONFLICT(message_id) DO UPDATE SET
                     media_status = excluded.media_status,
                     file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE messages.file_name END,
-                    raw_metadata = excluded.raw_metadata;
+                    raw_metadata = excluded.raw_metadata
+                WHERE messages.media_status IS NOT excluded.media_status
+                   OR (excluded.file_name != '' AND messages.file_name IS NOT excluded.file_name)
+                   OR messages.raw_metadata IS NOT excluded.raw_metadata;
                 """,
                 rows_to_insert,
             )
+            if cur.rowcount == 0:
+                return len(rows_to_insert)
+            current = self._batch_message_state(cur, rows_to_insert)
+            chats_to_touch: dict[str, int] = {}
+            for mid, entry in current.items():
+                if prior.get(mid) != entry:
+                    cid, ts = entry[0], entry[1]
+                    if cid:
+                        chats_to_touch[cid] = max(chats_to_touch.get(cid, 0), ts)
             for cid, max_ts in chats_to_touch.items():
                 cur.execute(
                     """
@@ -531,20 +544,40 @@ class VaultDB:
                     """,
                     (max_ts, now_iso, cid),
                 )
-            if self.has_fts5 and fts_rows:
-                try:
-                    for fts_item in fts_rows:
-                        cur.execute("DELETE FROM messages_fts WHERE message_id = ?;", (fts_item[0],))
-                        cur.execute(
-                            """
-                            INSERT INTO messages_fts (message_id, chat_id, text_content, sender_name, file_name)
-                            VALUES (?, ?, ?, ?, ?);
-                            """,
-                            fts_item,
-                        )
-                except sqlite3.Error:
-                    self.has_fts5 = False
+            if self.has_fts5:
+                changed_fts = [
+                    (mid, entry[0], entry[2], entry[3], entry[4])
+                    for mid, entry in current.items()
+                    if mid not in prior or entry[2:5] != prior[mid][2:5]
+                ]
+                cur.executemany(
+                    "DELETE FROM messages_fts WHERE message_id = ?;",
+                    [(item[0],) for item in changed_fts if item[0] in prior],
+                )
+                cur.executemany(
+                    """
+                    INSERT INTO messages_fts (message_id, chat_id, text_content, sender_name, file_name)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    changed_fts,
+                )
         return len(rows_to_insert)
+
+    @staticmethod
+    def _batch_message_state(cur: sqlite3.Cursor, rows: list[tuple]) -> dict[str, tuple]:
+        ids = list(dict.fromkeys(row[0] for row in rows))
+        state: dict[str, tuple] = {}
+        # Stay below even SQLite's older 999-parameter default.
+        for offset in range(0, len(ids), 400):
+            chunk = ids[offset:offset + 400]
+            parameters = ",".join("?" for _ in chunk)
+            cur.execute(
+                "SELECT message_id, chat_id, timestamp_ms, text_content, sender_name, file_name, "
+                "media_status, raw_metadata FROM messages WHERE message_id IN (" + parameters + ");",
+                chunk,
+            )
+            state.update((entry[0], tuple(entry)[1:]) for entry in cur)
+        return state
 
     def toggle_message_bookmark(
         self,
