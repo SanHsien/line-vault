@@ -117,6 +117,7 @@ class VaultDB:
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_chat ON media_files(chat_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_type ON media_files(media_type);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_media_message ON media_files(message_id);")
 
             # 4. Insights table
             cur.execute(
