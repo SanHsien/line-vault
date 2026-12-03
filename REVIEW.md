@@ -40,5 +40,6 @@ pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN
 | R-09 | P2 | **右側 AI 分析面板過期請求競態與錯誤 DOM 轉義**：於 `line_vault/static/app.js` 的 `loadChatInsight` 補上 `insightRequestId` sequence guard（避免過期 404 觸發 `POST /api/analyze` 與覆蓋新聊天室），並改由 `renderInsightLoadError` 以 `textContent` 安全輸出錯誤；補齊 `tests/test_center_requests.cjs` 回歸測試。（修復 commit `32617bf`，2026-12-03） |
 | R-10 | P2 | **本機驗收腳本與 CI 對齊**：於 `tools/test_product.ps1` 接入 `node --test tests/test_center_requests.cjs`，避免本機門禁漏測前端回歸。（修復 commit `32617bf`，2026-12-03） |
 | R-11 | P1 | **重複貼圖訊息無法顯示圖案**：`archiver.py` 原以 `m_stk_<STKID>` 作為全域主鍵導致同貼圖僅首則訊息有 `media_files` 關聯；改為依 `message_id` 獨立註冊並於 `db.py` `search_messages` 補建 `idx_media_role_file` 索引與 `file_name` fallback 關聯，既有資料庫無須重新同步即可全數顯示。（修復 commit `949fb1f`，2026-12-03） |
+| R-12 | P3 | **儀表板媒體總容量去重與依賴底限對齊**：`db.py` `get_dashboard_stats()` 改依 `vault_rel_path` 去重計算 `total_media_bytes` 避免共用實體貼圖重複累計容量，並更新 `cryptography>=51.0.0`、`ruff>=0.17.6` 維持依賴新鮮度全綠。（修復 commit `7f7929a`，2026-12-04） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。
