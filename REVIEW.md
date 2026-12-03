@@ -36,6 +36,8 @@ pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN
 | R-05 | P2 | **依賴版本落地**：依 PyPI 最新現行版將 `cryptography`、`pytest`、`ruff` 底限提升，確保依賴新鮮度檢查綠燈。 |
 | R-06 | P3 | **相對文件連結校驗**：導入 `tools/check_links.py` 並納入自動化門禁，防止任何文件斷鏈。 |
 | R-07 | P1 | **修復 CodeQL Alert #1 (`py/path-injection`)**：於 `line_vault/server.py` 實作 `_resolve_safe_scan_dir` 與 `_resolve_safe_reader_script`，使用 `os.path.normpath(os.path.realpath(...))` 搭配 `startswith(base_root)` 嚴格限制掃描路徑範圍，並附路徑穿越攔截測試。 |
-| R-08 | P2 | **Windows 獨立執行檔編譯與單一 Release 政策**：透過 `tools/build_release.ps1` 與 PyInstaller 編譯 `LINE-Vault-win64.exe`（支援 `sys._MEIPASS` 內嵌靜態資源），採用語意化版本 `v1.0.0` 並維持單一最新 Release / Tag 與 `main` 分支保護。 |
+| R-08 | P2 | **Windows 獨立執行檔編譯與單一 Release 政策**：透過 `tools/build_release.ps1` 與 PyInstaller 編譯 `LINE-Vault-win64.exe`（支援 `sys._MEIPASS` 內嵌靜態資源），維持單一最新 Release / Tag 與 `main` 分支保護。 |
+| R-09 | P2 | **右側 AI 分析面板過期請求競態與錯誤 DOM 轉義**：於 `line_vault/static/app.js` 的 `loadChatInsight` 補上 `insightRequestId` sequence guard（避免過期 404 觸發 `POST /api/analyze` 與覆蓋新聊天室），並改由 `renderInsightLoadError` 以 `textContent` 安全輸出錯誤；補齊 `tests/test_center_requests.cjs` 回歸測試。（修復 commit `32617bf`，2026-12-03） |
+| R-10 | P2 | **本機驗收腳本與 CI 對齊**：於 `tools/test_product.ps1` 接入 `node --test tests/test_center_requests.cjs`，避免本機門禁漏測前端回歸。（修復 commit `32617bf`，2026-12-03） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。
