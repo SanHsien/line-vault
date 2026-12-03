@@ -5,6 +5,7 @@ import json
 import sqlite3
 import sys
 import threading
+import unicodedata
 from pathlib import Path
 
 
@@ -749,9 +750,16 @@ class VaultDB:
 
             q_clean = query.strip() if query else ""
 
-            # Check if we should use FTS5
+            # unicode61 treats adjacent Han characters as a single token.
+            # Use a scoped, literal substring search for Han terms regardless of
+            # whether this term has a token match elsewhere in the index.
+            has_han = any(
+                unicodedata.name(ch, "").startswith(("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-"))
+                for ch in q_clean
+            )
+
             matched_msg_ids = None
-            if q_clean and self.has_fts5:
+            if q_clean and self.has_fts5 and not has_han:
                 try:
                     # Sanitize for FTS5
                     safe_query = '"' + q_clean.replace('"', '""') + '"'
@@ -764,7 +772,14 @@ class VaultDB:
                 except sqlite3.OperationalError:
                     matched_msg_ids = None
 
-            if matched_msg_ids:
+            if has_han:
+                where_clauses.append(
+                    "(instr(lower(m.text_content), lower(?)) > 0 "
+                    "OR instr(lower(m.sender_name), lower(?)) > 0 "
+                    "OR instr(lower(m.file_name), lower(?)) > 0)"
+                )
+                params.extend((q_clean, q_clean, q_clean))
+            elif matched_msg_ids:
                 placeholders = ",".join("?" for _ in matched_msg_ids)
                 where_clauses.append(f"m.message_id IN ({placeholders})")
                 params.extend(matched_msg_ids)
