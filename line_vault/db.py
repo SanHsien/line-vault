@@ -118,6 +118,7 @@ class VaultDB:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_chat ON media_files(chat_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_type ON media_files(media_type);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_message ON media_files(message_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_media_role_file ON media_files(source_role, file_name);")
 
             # 4. Insights table
             cur.execute(
@@ -808,17 +809,27 @@ class VaultDB:
                     m.raw_metadata,
                     m.bookmarked,
                     m.created_at,
-                    mf.media_id,
-                    mf.media_type,
-                    mf.vault_rel_path,
-                    mf.mime_type,
-                    mf.format_name,
-                    mf.size_bytes AS media_size_bytes,
-                    mf.sha256 AS media_sha256,
-                    mf.source_role
+                    COALESCE(mf.media_id, mf_stk.media_id) AS media_id,
+                    COALESCE(mf.media_type, mf_stk.media_type) AS media_type,
+                    COALESCE(mf.vault_rel_path, mf_stk.vault_rel_path) AS vault_rel_path,
+                    COALESCE(mf.mime_type, mf_stk.mime_type) AS mime_type,
+                    COALESCE(mf.format_name, mf_stk.format_name) AS format_name,
+                    COALESCE(mf.size_bytes, mf_stk.size_bytes) AS media_size_bytes,
+                    COALESCE(mf.sha256, mf_stk.sha256) AS media_sha256,
+                    COALESCE(mf.source_role, mf_stk.source_role) AS source_role
                 FROM messages m
                 LEFT JOIN chats c ON m.chat_id = c.chat_id
                 LEFT JOIN media_files mf ON m.message_id = mf.message_id
+                LEFT JOIN media_files mf_stk
+                    ON mf.media_id IS NULL
+                   AND m.content_type = 'sticker'
+                   AND m.file_name != ''
+                   AND mf_stk.media_id = (
+                       SELECT s.media_id
+                       FROM media_files s
+                       WHERE s.source_role = 'sticker' AND s.file_name = m.file_name
+                       LIMIT 1
+                   )
                 WHERE {where_sql}
                 ORDER BY m.timestamp_ms ASC
                 {limit_clause};
