@@ -110,6 +110,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // State
   let currentChatId = null;
+  let centerRequestId = 0;
   let currentChat = null;
   let activeTab = "messages";
   let chatFilter = "all";
@@ -577,6 +578,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function loadCenterContent() {
+    // Refreshes, filter changes and tab switches all supersede the previous pane request.
+    const requestId = ++centerRequestId;
     if (!currentChatId && !globalSearchQuery && activeTab !== "bookmarks") {
       renderOnboardingGuide();
       return;
@@ -585,15 +588,15 @@ document.addEventListener("DOMContentLoaded", () => {
     centerContent.innerHTML = '<div class="loading-state">載入金庫資料中...</div>';
 
     if (activeTab === "messages") {
-      await loadMessages(false);
+      await loadMessages(requestId, false);
     } else if (activeTab === "bookmarks") {
-      await loadMessages(true);
+      await loadMessages(requestId, true);
     } else {
-      await loadMedia();
+      await loadMedia(requestId);
     }
   }
 
-  async function loadMessages(onlyBookmarked = false) {
+  async function loadMessages(requestId, onlyBookmarked) {
     let url = `/api/messages?limit=0&`;
     if (currentChatId) url += `chat_id=${encodeURIComponent(currentChatId)}&`;
     if (globalSearchQuery) url += `q=${encodeURIComponent(globalSearchQuery)}&`;
@@ -605,10 +608,17 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch(url);
       if (!res.ok) throw new Error("載入訊息失敗");
       const msgs = await res.json();
-      renderMessages(msgs);
+      if (requestId === centerRequestId) renderMessages(msgs);
     } catch (err) {
-      centerContent.innerHTML = `<div class="loading-state">訊息讀取失敗: ${err.message}</div>`;
+      if (requestId === centerRequestId) renderCenterLoadError("訊息讀取失敗", err);
     }
+  }
+
+  function renderCenterLoadError(label, error) {
+    const state = document.createElement("div");
+    state.className = "loading-state";
+    state.textContent = `${label}: ${error.message}`;
+    centerContent.replaceChildren(state);
   }
 
   function renderMessages(messages) {
@@ -769,7 +779,7 @@ document.addEventListener("DOMContentLoaded", () => {
     centerContent.scrollTop = centerContent.scrollHeight;
   }
 
-  async function loadMedia() {
+  async function loadMedia(requestId) {
     let typeParam = "all";
     if (activeTab === "photos") typeParam = "image";
     else if (activeTab === "videos") typeParam = "video";
@@ -783,9 +793,9 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch(url);
       if (!res.ok) throw new Error("載入媒體庫失敗");
       const mediaList = await res.json();
-      renderMediaGrid(mediaList);
+      if (requestId === centerRequestId) renderMediaGrid(mediaList);
     } catch (err) {
-      centerContent.innerHTML = `<div class="loading-state">媒體讀取失敗: ${err.message}</div>`;
+      if (requestId === centerRequestId) renderCenterLoadError("媒體讀取失敗", err);
     }
   }
 
