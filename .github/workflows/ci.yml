@@ -33,6 +33,9 @@ jobs:
           pip install -r requirements.txt
           pip install -r requirements-dev.txt
 
+      - name: Run message pane regression tests
+        run: node --test tests/test_center_requests.cjs
+
       - name: Run Windows Dev Check
         run: |
           pwsh -NoProfile -File tools/dev_check.ps1
