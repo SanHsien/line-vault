@@ -90,3 +90,62 @@ test("current errors are shown; later refresh recovers", async () => {
   await second;
   assert.equal(pane(), "recovered");
 });
+
+function insightHarness() {
+  const pending = [];
+  let lastRendered = "";
+  let lastErrorText = null;
+  function makeEl(tag) {
+    const el = { tag, className: "", textContent: "", children: [], appendChild(c) { this.children.push(c); } };
+    return el;
+  }
+  const insightContainer = {
+    innerHTML: "",
+    replaceChildren(node) {
+      lastErrorText = node.children.map(c => c.textContent).join(" | ");
+      insightContainer.innerHTML = lastErrorText;
+    },
+  };
+  const context = vm.createContext({
+    insightContainer,
+    insightRequestId: 0,
+    currentLang: "zh-TW",
+    encodeURIComponent,
+    renderInsight: x => { lastRendered = x.summary; insightContainer.innerHTML = x.summary; },
+    document: { createElement: makeEl },
+    fetch: (url, opts) => new Promise((resolve, reject) => pending.push({
+      url,
+      opts,
+      succeed: summary => resolve({ ok: true, status: 200, json: async () => ({ summary }) }),
+      notFound: () => resolve({ ok: false, status: 404, json: async () => ({}) }),
+      fail: () => resolve({ ok: false, status: 500 }),
+      rejectWith: err => reject(err),
+    })),
+  });
+  vm.runInContext(
+    ["renderInsightLoadError", "loadChatInsight"].map(appFunction).join("\n"),
+    context,
+  );
+  return { context, pending, pane: () => insightContainer.innerHTML, rendered: () => lastRendered, errorText: () => lastErrorText };
+}
+
+test("late insight response cannot replace the next chat and skips stale 404 analyze", async () => {
+  const { context, pending, rendered } = insightHarness();
+  const first = context.loadChatInsight("chatA");
+  const second = context.loadChatInsight("chatB");
+  assert.equal(pending.length, 2);
+  pending[1].succeed("insight-B");
+  await second;
+  pending[0].notFound();
+  await first;
+  assert.equal(pending.length, 2, "stale 404 must not fire POST /api/analyze");
+  assert.equal(rendered(), "insight-B");
+});
+
+test("current insight errors render via textContent without HTML interpolation", async () => {
+  const { context, pending, errorText } = insightHarness();
+  const req = context.loadChatInsight("chatA");
+  pending[0].rejectWith(new Error("<img onerror=alert(1)>"));
+  await req;
+  assert.match(errorText(), /<img onerror=alert\(1\)>/);
+});
