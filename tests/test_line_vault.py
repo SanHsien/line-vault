@@ -1891,3 +1891,45 @@ def test_create_server_refuses_occupied_port(tmp_path):
         busy_port = holder.getsockname()[1]
         with pytest.raises(OSError):
             create_server(vault_dir=tmp_path / "v", host="127.0.0.1", port=busy_port)
+
+
+def test_duplicate_sticker_messages_all_resolve_media_id(tmp_path: Path):
+    """Verify repeated stickers across messages and chats all resolve media_id (including legacy DB rows)."""
+    db = VaultDB(tmp_path / "vault.db")
+    archiver = MediaArchiver(tmp_path, db)
+    db.upsert_chat("c1", "群組A")
+    db.upsert_chat("c2", "群組B")
+    db.upsert_message(message_id="msg_s1", chat_id="c1", timestamp_ms=1000, content_type="sticker", file_name="sticker_777.png")
+    db.upsert_message(message_id="msg_s2", chat_id="c1", timestamp_ms=2000, content_type="sticker", file_name="sticker_777.png")
+    db.upsert_message(message_id="msg_s3", chat_id="c2", timestamp_ms=3000, content_type="sticker", file_name="sticker_777.png")
+
+    fetch_calls = []
+
+    def mock_fetcher(url: str) -> bytes:
+        fetch_calls.append(url)
+        return b"\x89PNG\r\n\x1a\n" + b"\x11" * 32
+
+    r1 = archiver.download_and_archive_sticker("c1", "msg_s1", "777", chat_name="群組A", fetcher=mock_fetcher)
+    r2 = archiver.download_and_archive_sticker("c1", "msg_s2", "777", chat_name="群組A", fetcher=mock_fetcher)
+    r3 = archiver.download_and_archive_sticker("c2", "msg_s3", "777", chat_name="群組B", fetcher=mock_fetcher)
+    assert r1["status"] == "archived"
+    assert r2["status"] == "archived" and r2.get("cached") is True
+    assert r3["status"] == "archived"
+    assert len(fetch_calls) == 2  # c1 cached on second msg; c2 downloads for its folder
+
+    # Also verify legacy DB fallback: a sticker message with no direct media_files row still resolves via file_name
+    db.upsert_message(
+        message_id="msg_legacy",
+        chat_id="c2",
+        timestamp_ms=4000,
+        content_type="sticker",
+        media_status="archived",
+        file_name="sticker_777.png",
+    )
+
+    c1_msgs = db.search_messages(chat_id="c1")
+    c2_msgs = db.search_messages(chat_id="c2")
+    assert all(m["media_id"] is not None for m in c1_msgs)
+    assert all(m["media_id"] is not None for m in c2_msgs)
+    assert any(m["message_id"] == "msg_legacy" and m["media_id"] is not None for m in c2_msgs)
+    db.close()

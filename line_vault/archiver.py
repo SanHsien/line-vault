@@ -531,7 +531,7 @@ class MediaArchiver:
         chat_folder.mkdir(parents=True, exist_ok=True)
 
         dest_file = chat_folder / f"sticker_{stk_id_str}.png"
-        media_id = f"m_stk_{stk_id_str}"
+        media_id = f"m_stk_{_sanitize_path_part(message_id)}_{stk_id_str}"
 
         try:
             rel_path = dest_file.relative_to(self.vault_dir).as_posix()
