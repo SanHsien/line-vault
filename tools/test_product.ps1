@@ -23,4 +23,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "Product tests failed with exit code $LASTEXITCODE"
 }
 
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if ($nodeCmd) {
+    Write-Host "==> Run frontend request regression tests (Node)"
+    & $nodeCmd.Source --test tests/test_center_requests.cjs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Frontend regression tests failed with exit code $LASTEXITCODE"
+    }
+}
+
 Write-Host "PRODUCT TESTS GREEN" -ForegroundColor Green

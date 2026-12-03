@@ -111,6 +111,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // State
   let currentChatId = null;
   let centerRequestId = 0;
+  let insightRequestId = 0;
   let currentChat = null;
   let activeTab = "messages";
   let chatFilter = "all";
@@ -848,10 +849,29 @@ document.addEventListener("DOMContentLoaded", () => {
     centerContent.appendChild(grid);
   }
 
+  function renderInsightLoadError(error) {
+    const box = document.createElement("div");
+    box.className = "empty-state";
+    const icon = document.createElement("div");
+    icon.className = "empty-icon";
+    icon.textContent = "⚠️";
+    const heading = document.createElement("h3");
+    heading.textContent = "分析載入未完成";
+    const msg = document.createElement("p");
+    msg.textContent = error && error.message ? error.message : String(error || "未知錯誤");
+    box.appendChild(icon);
+    box.appendChild(heading);
+    box.appendChild(msg);
+    insightContainer.replaceChildren(box);
+  }
+
   async function loadChatInsight(chatId) {
+    const requestId = ++insightRequestId;
+    if (!chatId) return;
     insightContainer.innerHTML = '<div class="loading-state">AI 智慧分析中...</div>';
     try {
       let res = await fetch(`/api/insights/${encodeURIComponent(chatId)}`);
+      if (requestId !== insightRequestId) return;
       if (res.status === 404) {
         // Trigger auto analyze
         res = await fetch(`/api/analyze/${encodeURIComponent(chatId)}`, {
@@ -859,18 +879,13 @@ document.addEventListener("DOMContentLoaded", () => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ lang: currentLang }),
         });
+        if (requestId !== insightRequestId) return;
       }
       if (!res.ok) throw new Error("取得分析失敗");
       const insight = await res.json();
-      renderInsight(insight);
+      if (requestId === insightRequestId) renderInsight(insight);
     } catch (err) {
-      insightContainer.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon">⚠️</div>
-          <h3>分析載入未完成</h3>
-          <p>${err.message}</p>
-        </div>
-      `;
+      if (requestId === insightRequestId) renderInsightLoadError(err);
     }
   }
 
