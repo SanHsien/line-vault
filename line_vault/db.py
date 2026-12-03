@@ -1030,10 +1030,20 @@ class VaultDB:
             cur.execute("SELECT COUNT(*) FROM messages;")
             total_messages = cur.fetchone()[0]
 
-            cur.execute("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM media_files;")
-            archived_row = cur.fetchone()
-            archived_media_count = archived_row[0]
-            total_media_bytes = archived_row[1]
+            cur.execute("SELECT COUNT(*) FROM media_files;")
+            archived_media_count = cur.fetchone()[0]
+
+            cur.execute(
+                """
+                SELECT COALESCE(SUM(size_bytes), 0)
+                FROM (
+                    SELECT MAX(size_bytes) AS size_bytes
+                    FROM media_files
+                    GROUP BY vault_rel_path
+                );
+                """
+            )
+            total_media_bytes = cur.fetchone()[0]
 
             cur.execute("SELECT COUNT(*) FROM messages WHERE media_status IN ('pending', 'cached_pending');")
             pending_media_count = cur.fetchone()[0]

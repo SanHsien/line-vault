@@ -1932,4 +1932,9 @@ def test_duplicate_sticker_messages_all_resolve_media_id(tmp_path: Path):
     assert all(m["media_id"] is not None for m in c1_msgs)
     assert all(m["media_id"] is not None for m in c2_msgs)
     assert any(m["message_id"] == "msg_legacy" and m["media_id"] is not None for m in c2_msgs)
+
+    # Dashboard total_media_bytes deduplicates shared physical files (c1 shares 1 file across 2 msgs, c2 has 1 file)
+    stats = db.get_dashboard_stats()
+    assert stats["archived_media_count"] == 3
+    assert stats["total_media_bytes"] == 2 * (8 + 32)
     db.close()

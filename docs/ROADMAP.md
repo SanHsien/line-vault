@@ -5,13 +5,12 @@
 
 ## 現況
 
-Windows 11 / 10 原生純 GUI 的 LINE 本地對話與防過期媒體金庫（E2EE 媒體還原、本機快取歸檔、FTS5 全文檢索、規則式 AI 待辦與回覆建議），公開 repo，維護者自己創作，不是 fork；功能範圍見 `README.md` 核心特性，架構決策見 [`DECISIONS.md`](DECISIONS.md)。原路線圖的 Phase 1–6 已全部完成並從本檔移除（歷史在 `git log`）。2026-12-03 查：open issue 0、open PR 0、Dependabot 告警 0、code scanning open 0 筆；`main` 上 `CI` 與 `CodeQL` 最近一次（2026-12-03，`9aa9990`）皆 success；最新 Release 是 v1.4.9（遠端只保留這一個 tag）；`main` 分支保護必要檢查是 `analyze` 與 `test (3.12)`。本機 `tools/test_product.ps1` 通過 `pytest` 130 項與 `node --test tests/test_center_requests.cjs` 8 項、`tools/tests` 契約測試通過 6 項（Python 3.14，2026-12-03）。近期已完成：更新下載白名單與大小上限（ADR-008）、本機 REST API Origin／Host 守衛與常數 allow-list CORS（ADR-010）、Windows 埠位獨佔綁定與衝突退避（`905a36a`）、訊息批次重播去重寫入（`7a116ad`）、中文子字串搜尋修正（`5ace0d0`）、附件訊息索引（`4b41b40`）、中央與右側分析面板防過期請求競態與錯誤 DOM 轉義（`7fe98de`、`32617bf`）、重複貼圖主鍵衝突修復與既有金庫 fallback 關聯（`949fb1f`）。repo 內尚無對真實登入中 LINE 的實機驗收紀錄（見中期表）。（`gh issue list`／`gh pr list`／`gh api repos/SanHsien/line-vault/dependabot/alerts?state=open`／`gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open`／`gh run list -R SanHsien/line-vault -b main`／`gh release list -R SanHsien/line-vault`）
+Windows 11 / 10 原生純 GUI 的 LINE 本地對話與防過期媒體金庫（E2EE 媒體還原、本機快取歸檔、FTS5 全文檢索、規則式 AI 待辦與回覆建議），公開 repo，維護者自己創作，不是 fork；功能範圍見 `README.md` 核心特性，架構決策見 [`DECISIONS.md`](DECISIONS.md)。原路線圖的 Phase 1–6 已全部完成並從本檔移除（歷史在 `git log`）。2026-12-03 查：open issue 0、open PR 0、Dependabot 告警 0、code scanning open 0 筆；`main` 上 `CI` 與 `CodeQL` 最近一次（2026-12-03，`9aa9990`）皆 success；最新 Release 是 v1.4.10（遠端只保留這一個 tag）；`main` 分支保護必要檢查是 `analyze` 與 `test (3.12)`。本機 `tools/test_product.ps1` 通過 `pytest` 130 項與 `node --test tests/test_center_requests.cjs` 8 項、`tools/tests` 契約測試通過 6 項（Python 3.14，2026-12-03）。近期已完成：更新下載白名單與大小上限（ADR-008）、本機 REST API Origin／Host 守衛與常數 allow-list CORS（ADR-010）、Windows 埠位獨佔綁定與衝突退避（`905a36a`）、訊息批次重播去重寫入（`7a116ad`）、中文子字串搜尋修正（`5ace0d0`）、附件訊息索引（`4b41b40`）、中央與右側分析面板防過期請求競態與錯誤 DOM 轉義（`7fe98de`、`32617bf`）、重複貼圖主鍵衝突修復與既有金庫 fallback 關聯（`949fb1f`）。repo 內尚無對真實登入中 LINE 的實機驗收紀錄（見中期表）。（`gh issue list`／`gh pr list`／`gh api repos/SanHsien/line-vault/dependabot/alerts?state=open`／`gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open`／`gh run list -R SanHsien/line-vault -b main`／`gh release list -R SanHsien/line-vault`）
 
 ## 近期：可以直接動手
 | 項目 | 為什麼 | 驗收方式 | 建議執行者 | 證據 |
 | --- | --- | --- | --- | --- |
-| 更新 `cryptography` 依賴底限至 `51.0.0` 並對齊 `pyproject.toml` | `tools/check_dependency_freshness.py` 回報 `cryptography`（`50.0.2` < `51.0.0`）為 `OUTDATED`，每週一排程檢查會失敗；`pyproject.toml` 的 `ruff>=0.17.3` 亦落後於 `requirements-dev.txt`（`0.17.6`） | 更新 `requirements.txt`、`requirements-dev.txt`、`pyproject.toml` 後，`python tools/check_dependency_freshness.py`、`tools/dev_check.ps1` 與 `tools/test_product.ps1` 全綠 | Codex / Antigravity | `requirements.txt:1`、`requirements-dev.txt:1`、`pyproject.toml:16,38`、`tools/check_dependency_freshness.py`（2026-12-03 實測） |
-| 儀表板「永久保存媒體」總容量依實體檔案路徑去重 | R-11（`949fb1f`）改以 `message_id` 獨立註冊重複貼圖後，`get_dashboard_stats()` 的 `SUM(size_bytes)` 會將指向同一份 `.png` 的新同步重複貼圖重複累加 | `line_vault/db.py` 的 `total_media_bytes` 依 `DISTINCT vault_rel_path`（或去重子查詢）計算實際佔用容量，新增單元測試驗證同貼圖多則訊息只計一次磁碟容量，`tools/test_product.ps1` 全綠 | Codex / Antigravity | `line_vault/db.py:1033-1036`、`REVIEW.md` R-11（`949fb1f`） |
+| （目前沒有） | 近期依賴升版（`cryptography>=51.0.0`、`ruff>=0.17.6`）與儀表板媒體容量去重已完成並隨 `v1.4.10` 發佈；剩餘皆為條件觸發之中期項目 | — | — | — |
 
 ## 中期：等條件成立再做
 | 項目 | 觸發條件 | 驗收方式 | 建議執行者 | 證據 |
@@ -32,7 +31,7 @@ Windows 11 / 10 原生純 GUI 的 LINE 本地對話與防過期媒體金庫（E2
 | 自動、未經使用者確認就發送 LINE 訊息 | 專案範圍只讀與建議；回覆草稿一律由使用者複製（`mission-reports/2026-10-31-line-vault.md:15`） | 維護者明確要求並設計逐次確認流程 |
 | 要求使用者手動逐一開啟聊天室媒體來補齊快取，或讓前端露出破圖 | 對數十個聊天室、成千上萬個檔案不可行；改用 LINE 內建批次下載加自動打撈，未落地的一律顯示待快取卡片（`AGENTS.md:41-47`） | LINE 取消批次下載或快取目錄結構改變到無法關聯 |
 | 引入 FastAPI、Flask、Electron 等外部 Web／桌面框架 | 零依賴、雙擊即啟動是產品賣點，也縮小攻擊面（`docs/DECISIONS.md` ADR-001） | 標準庫 `http.server` 無法滿足需求且有具體量測 |
-| 保留多個舊 Release／Tag | 維護者的單一最新 Release／Tag 政策（`AGENTS.md:13`）；遠端現在只有 v1.4.9 | 維護者改變發布政策 |
+| 保留多個舊 Release／Tag | 維護者的單一最新 Release／Tag 政策（`AGENTS.md:13`）；遠端現在只有 v1.4.10 | 維護者改變發布政策 |
 
 ## 維護方式
 自有 repo，直接在 `main` 上工作，不開分支與 PR。依賴由 Dependabot（pip、github-actions 每週）與每週一的 `Dependency freshness` 追蹤；合併前 `pwsh -NoProfile -File tools\dev_check.ps1`（compileall、ruff、契約測試、文件連結）與 `pwsh -NoProfile -File tools\test_product.ps1`（產品測試）全綠，CI 在 Windows 上跑 Python 3.10–3.14。中英文件（`README`、本檔）同一個 commit 改。修 `REVIEW.md` 列的問題時回註修復 commit 與日期。查現況：`gh issue list -R SanHsien/line-vault`、`gh api "repos/SanHsien/line-vault/code-scanning/alerts?state=open"`、`gh run list -R SanHsien/line-vault -b main -L 8`。
