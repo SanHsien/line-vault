@@ -1,10 +1,10 @@
 # Repository Review (Windows 11 Native)
 
 - **Review Date**: 2026-12-04
-- **Review Baseline**: `v1.6.1`
+- **Review Baseline**: `v1.6.2`
 - **Target Repository**: `SanHsien/line-vault`
 - **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
-- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL、依賴新鮮度與單一最新 Release `v1.6.1` 全數綠燈。
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL、依賴新鮮度與單一最新 Release `v1.6.2` 全數綠燈。
 
 ## 審查結論
 
@@ -15,11 +15,11 @@
 ## 本輪實證與檢查
 
 ```text
-git rev-parse HEAD -> v1.6.1
+git rev-parse HEAD -> 3c8c93a (v1.6.2)
 gh repo set-default --view -> SanHsien/line-vault
 python tools\check_dependency_freshness.py -> All declared dependencies are fresh
 pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 12 docs links OK)
-pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (140 pytest + 9 Node regression tests)
+pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (141 pytest + 10 Node regression tests)
 gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alerts
 ```
 
@@ -44,6 +44,7 @@ gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alert
 | R-11 | P1 | **重複貼圖訊息無法顯示圖案**：`archiver.py` 改依 `message_id` 獨立註冊貼圖 `media_id`（磁碟共用同一份 `.png`），並於 `db.py` `search_messages` 補建 `idx_media_role_file` 索引與 `file_name` fallback 關聯，既有金庫免重同步即全數顯示。（修復 commit `949fb1f`，2026-12-03） |
 | R-12 | P3 | **儀表板媒體總容量去重與依賴底限對齊**：`db.py` `get_dashboard_stats()` 改依 `vault_rel_path` 去重計算 `total_media_bytes`，並更新 `cryptography>=51.0.0`、`ruff>=0.17.6` 維持依賴新鮮度全綠。（修復 commit `7f7929a`，2026-12-04） |
 | R-13 | P2 | **循環匯入、API 金鑰遮罩與底線分隔身分證脫敏修補**：修正 `line_vault/__init__.py` 常數前置避免分析模組循環匯入；`db.get_public_settings()` 全面隱藏設定金鑰並改以 `has_*` 布林暴露；`redactor.py` `_TW_ID_RE` 改採非英數邊界比對（修正含底線檔名漏脫敏），`transcriber.py` 補全常用簡繁對應並於本機 Ollama 請求略過環境 Proxy。（修復 commit `93035e4`，2026-12-04） |
-| R-14 | P2 | **開啟程式未啟動背景更新與缺乏增量同步水位線**：修正 `cli.py` `launch_gui()` 未帶入 `enable_auto_updater=True` 之缺口，於 `db.py`、`line_reader.py`、`server.py` 與前端加入啟動即時增量同步（依 `last_sync_timestamp_ms` 與既有 `line_%` 最高時間戳自動接軌，僅同步上次之後的新增訊息並自動刷新 GUI）。（隨 `v1.6.1` 完成，2026-12-04） |
+| R-14 | P2 | **開啟程式未啟動背景更新與缺乏增量同步水位線**：修正 `cli.py` `launch_gui()` 未帶入 `enable_auto_updater=True` 之缺口，於 `db.py`、`line_reader.py`、`server.py` 與前端加入啟動即時增量同步（依 `last_sync_timestamp_ms` 與既有 `line_%` 最高時間戳自動接軌，僅同步上次之後的新增訊息並自動刷新 GUI）。（修復 commit `f62bd06`，2026-12-04） |
+| R-15 | P1 | **啟動增量同步耗時過長與前端橫幅卡死**：修復前端 `pollStartupSyncStatus` 超過 90 秒放棄輪詢且未收起 `#globalSyncBanner` 的缺陷；將 `auto_link_cached_media_to_chats` 限定於增量變動聊天室與近期 `mtime` 快取、增量真實 DB 同步略過全目錄盲掃、`scan_and_archive_line_cache` 有專屬 bucket 時不再全盤 `rglob`，並移除 `VaultAutoUpdater` 重複重算全部 266 個聊天室洞察的迴圈。（修復 commit `3c8c93a`，2026-12-04） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。
