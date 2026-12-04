@@ -314,21 +314,13 @@ class VaultAutoUpdater:
 
             try:
                 reader = self._make_reader()
-                res = reader.run_native_sync(
+                # Incremental sync already re-analyzes only the chats that received new messages.
+                reader.run_native_sync(
                     self.archiver,
                     days=0,
                     analyzer=self.analyzer,
                     incremental=True,
                 )
-                if int(res.get("messages_synced", 0)) > 0:
-                    monitored_chats = self.db.list_chats(only_monitored=True)
-                    for c in monitored_chats:
-                        if self._stop_event.is_set():
-                            break
-                        try:
-                            self.analyzer.analyze_chat(c["chat_id"])
-                        except (ValueError, OSError, sqlite3.Error, PermissionError, ConnectionError):
-                            continue
             except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 continue
 

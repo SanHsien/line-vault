@@ -803,3 +803,53 @@ def test_startup_auto_sync_runs_immediately_and_respects_toggle(tmp_path: Path):
         srv2.shutdown()
         srv2.server_close()
         srv2.RequestHandlerClass.db.close()
+
+
+def test_incremental_auto_link_skips_untouched_chats_and_old_cache_files(tmp_path: Path):
+    import os
+    import time
+
+    vault_dir = tmp_path / "vault_inc_cache"
+    cache_root = tmp_path / "line_cache"
+    db = VaultDB(vault_dir / "vault.db")
+    archiver = MediaArchiver(vault_dir, db)
+    try:
+        db.upsert_chat("c_active", "有新訊息群")
+        db.upsert_chat("c_idle", "無新訊息群")
+
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 200
+        now_sec = time.time()
+        old_sec = now_sec - 3600 * 24  # 24 hours ago
+
+        # Active chat has 1 old file and 1 recent file
+        h_active = hashlib.sha1(b"c_active").hexdigest()
+        active_dir = cache_root / "acc1" / h_active / "m"
+        active_dir.mkdir(parents=True)
+        old_active_file = active_dir / "old_img.png"
+        new_active_file = active_dir / "new_img.png"
+        old_active_file.write_bytes(png_bytes + b"OLD")
+        new_active_file.write_bytes(png_bytes + b"NEW")
+        os.utime(old_active_file, (old_sec, old_sec))
+        os.utime(new_active_file, (now_sec, now_sec))
+
+        # Idle chat has 1 recent file (must be skipped when chat_ids={'c_active'})
+        h_idle = hashlib.sha1(b"c_idle").hexdigest()
+        idle_dir = cache_root / "acc1" / h_idle / "m"
+        idle_dir.mkdir(parents=True)
+        idle_file = idle_dir / "idle_img.png"
+        idle_file.write_bytes(png_bytes + b"IDL")
+        os.utime(idle_file, (now_sec, now_sec))
+
+        since_ms = int((now_sec - 300) * 1000)
+        linked = archiver.auto_link_cached_media_to_chats(
+            cache_root,
+            chat_ids=["c_active"],
+            since_ms=since_ms,
+        )
+        assert linked == 1
+        active_media = db.list_media(chat_id="c_active")
+        idle_media = db.list_media(chat_id="c_idle")
+        assert len(active_media) == 1
+        assert len(idle_media) == 0
+    finally:
+        db.close()

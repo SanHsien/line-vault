@@ -159,3 +159,42 @@ test("endpoint locality check distinguishes loopback from remote hosts", () => {
   assert.equal(ctx.isEndpointLocalhost("http://[::1]:11434/v1"), true);
   assert.equal(ctx.isEndpointLocalhost("https://api.openai.com/v1"), false);
 });
+
+test("startup sync banner keeps polling past 60 attempts and hides on completion", async () => {
+  const fnSrc = appFunction("pollStartupSyncStatus");
+  let bannerDisplay = "none";
+  let bannerText = "";
+  let scheduled = null;
+  let chatsRefreshed = false;
+  let toastMsg = "";
+  const statuses = [
+    { startup_sync: { state: "running" } },
+    { startup_sync: { state: "done", messages_synced: 3, media_archived: 1 } },
+  ];
+  const ctx = vm.createContext({
+    startupSyncHandled: false,
+    startupSyncPollStartedAt: 0,
+    startupSyncErrorCount: 0,
+    currentLang: "zh-TW",
+    currentChatId: null,
+    chatsCache: [],
+    Date,
+    Math,
+    String,
+    globalSyncBanner: { style: { setProperty: (_k, v) => { bannerDisplay = v; } } },
+    globalSyncBannerText: { set textContent(v) { bannerText = v; } },
+    fetchStatus: async () => statuses.shift(),
+    fetchChats: async () => { chatsRefreshed = true; },
+    showToast: (m) => { toastMsg = m; },
+    setTimeout: (fn) => { scheduled = fn; },
+  });
+  vm.runInContext(fnSrc, ctx);
+  await ctx.pollStartupSyncStatus(65);
+  assert.equal(bannerDisplay, "flex");
+  assert.match(bannerText, /已耗時/);
+  assert.equal(typeof scheduled, "function");
+  await scheduled();
+  assert.equal(bannerDisplay, "none");
+  assert.equal(chatsRefreshed, true);
+  assert.match(toastMsg, /新增 3 則訊息/);
+});
