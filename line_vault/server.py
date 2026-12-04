@@ -189,14 +189,42 @@ def _parse_semver(ver_str: str) -> tuple[int, int, int]:
 
 
 class VaultAutoUpdater:
-    """Background daemon thread for periodically syncing LINE databases and updating AI insights."""
+    """Background daemon thread for startup incremental sync and periodic LINE archiving."""
 
-    def __init__(self, db: VaultDB, archiver: MediaArchiver, analyzer: ChatAnalyzer):
+    def __init__(
+        self,
+        db: VaultDB,
+        archiver: MediaArchiver,
+        analyzer: ChatAnalyzer,
+        *,
+        reader_factory=None,
+    ):
         self.db = db
         self.archiver = archiver
         self.analyzer = analyzer
+        self._reader_factory = reader_factory
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._status_lock = threading.Lock()
+        self._startup_sync_status: dict[str, object] = {
+            "state": "idle",
+            "incremental": True,
+            "since_ms": 0,
+            "chats_synced": 0,
+            "messages_synced": 0,
+            "media_archived": 0,
+            "finished_at": "",
+            "error": "",
+        }
+
+    def get_startup_sync_status(self) -> dict[str, object]:
+        """Return a thread-safe snapshot of the startup incremental sync state."""
+        with self._status_lock:
+            return dict(self._startup_sync_status)
+
+    def _set_startup_status(self, **patch: object) -> None:
+        with self._status_lock:
+            self._startup_sync_status.update(patch)
 
     def start(self) -> None:
         """Start the background daemon updater thread."""
@@ -212,9 +240,64 @@ class VaultAutoUpdater:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
 
-    def _run(self) -> None:
-        """Periodic loop running auto-sync and analysis."""
+    def _make_reader(self):
+        if self._reader_factory is not None:
+            return self._reader_factory()
         from line_vault.line_reader import BuiltinLineReader
+
+        return BuiltinLineReader()
+
+    def _run_startup_sync(self) -> None:
+        """Run one immediate incremental sync on application launch when enabled."""
+        import datetime
+
+        settings = self.db.get_settings()
+        if not settings.get("auto_sync_on_startup", True):
+            self._set_startup_status(
+                state="skipped",
+                finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                error="",
+            )
+            return
+
+        self._set_startup_status(
+            state="running",
+            incremental=True,
+            chats_synced=0,
+            messages_synced=0,
+            media_archived=0,
+            finished_at="",
+            error="",
+        )
+        try:
+            reader = self._make_reader()
+            res = reader.run_native_sync(
+                self.archiver,
+                days=0,
+                analyzer=self.analyzer,
+                incremental=True,
+            )
+            self._set_startup_status(
+                state="done",
+                incremental=bool(res.get("incremental", True)),
+                since_ms=int(res.get("since_ms", 0)),
+                chats_synced=int(res.get("chats_synced", 0)),
+                messages_synced=int(res.get("messages_synced", 0)),
+                media_archived=int(res.get("media_archived", 0)),
+                finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                error="",
+            )
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            self._set_startup_status(
+                state="error",
+                finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                error=str(exc),
+            )
+
+    def _run(self) -> None:
+        """Startup incremental sync followed by periodic auto-sync loop."""
+        if not self._stop_event.is_set():
+            self._run_startup_sync()
 
         while not self._stop_event.is_set():
             settings = self.db.get_settings()
@@ -226,22 +309,27 @@ class VaultAutoUpdater:
             interval_min = max(1, int(settings.get("auto_update_interval_minutes", 5)))
             interval_sec = interval_min * 60
 
-            # Wait for the interval before running the first cycle
             if self._stop_event.wait(timeout=interval_sec):
                 break
 
             try:
-                reader = BuiltinLineReader()
-                reader.run_native_sync(self.archiver, days=0, analyzer=self.analyzer)
-                monitored_chats = self.db.list_chats(only_monitored=True)
-                for c in monitored_chats:
-                    if self._stop_event.is_set():
-                        break
-                    try:
-                        self.analyzer.analyze_chat(c["chat_id"])
-                    except (ValueError, OSError, sqlite3.Error):
-                        continue
-            except (OSError, RuntimeError, sqlite3.Error):
+                reader = self._make_reader()
+                res = reader.run_native_sync(
+                    self.archiver,
+                    days=0,
+                    analyzer=self.analyzer,
+                    incremental=True,
+                )
+                if int(res.get("messages_synced", 0)) > 0:
+                    monitored_chats = self.db.list_chats(only_monitored=True)
+                    for c in monitored_chats:
+                        if self._stop_event.is_set():
+                            break
+                        try:
+                            self.analyzer.analyze_chat(c["chat_id"])
+                        except (ValueError, OSError, sqlite3.Error, PermissionError, ConnectionError):
+                            continue
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 continue
 
 
@@ -405,6 +493,9 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             line_path = Path(local_appdata) / "LINE" if local_appdata else None
             line_detected = bool(line_path and line_path.exists())
 
+            updater = getattr(self.server, "auto_updater", None)
+            startup_sync = updater.get_startup_sync_status() if updater is not None else {"state": "idle"}
+
             return self._send_json({
                 "status": "online",
                 "version": APP_VERSION,
@@ -423,6 +514,10 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 "cloud_mirror_enabled": bool(pub_settings.get("cloud_mirror_enabled")),
                 "llm_mode": str(pub_settings.get("llm_mode") or "local_rules"),
                 "llm_endpoint_is_local": bool(pub_settings.get("llm_endpoint_is_local", True)),
+                "auto_sync_on_startup": bool(pub_settings.get("auto_sync_on_startup", True)),
+                "last_sync_at": str(pub_settings.get("last_sync_at") or ""),
+                "last_sync_timestamp_ms": int(pub_settings.get("last_sync_timestamp_ms") or 0),
+                "startup_sync": startup_sync,
             })
 
         if path == "/api/settings":
@@ -1162,6 +1257,7 @@ def create_server(
     port: int = 8765,
     allowed_scan_root: Path | str | None = None,
     enable_auto_updater: bool = False,
+    reader_factory=None,
 ) -> ThreadingHTTPServer:
     """Create configured ThreadingHTTPServer instance."""
     if vault_dir is None or str(vault_dir) == "vault_data":
@@ -1198,7 +1294,7 @@ def create_server(
     server.shutdown_requested = False
     server.shutdown_pending_time = None
     if enable_auto_updater:
-        updater = VaultAutoUpdater(db, archiver, analyzer)
+        updater = VaultAutoUpdater(db, archiver, analyzer, reader_factory=reader_factory)
         updater.start()
         server.auto_updater = updater
     else:

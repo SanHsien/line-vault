@@ -608,7 +608,198 @@ def test_http_endpoints_hide_secrets_and_enforce_opt_in_guards(tmp_path: Path):
         assert "hasGeminiApiKey ?" in app_js or "hasGeminiApiKey &&" in app_js
         assert "llmEgressWarningBox" in app_js and "llmEgressWarningBox" in index_html
         assert "isEndpointLocalhost" in app_js
+        assert "toggleAutoSyncOnStartup" in app_js and "toggleAutoSyncOnStartup" in index_html
     finally:
         server.shutdown()
         server.server_close()
         server.RequestHandlerClass.db.close()
+
+
+def _create_mock_line_edb(edb_path: Path, messages: list[tuple[int, str, str, int, str]]) -> None:
+    import sqlite3
+
+    edb_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(edb_path))
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS _groupChat (_chatMid TEXT PRIMARY KEY, _chatName TEXT)")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS _contact (_mid TEXT PRIMARY KEY, _displayNameOverridden TEXT, _displayName TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS _message ("
+            "_id INTEGER PRIMARY KEY, _chatId TEXT, _from TEXT, "
+            "_createdTime INTEGER, _text TEXT, _contentType INTEGER, "
+            "_contentMetadata TEXT, _contentInfo TEXT)"
+        )
+        conn.execute("INSERT OR IGNORE INTO _groupChat VALUES ('c_inc_group', '增量同步測試群')")
+        conn.execute("INSERT OR IGNORE INTO _contact VALUES ('u_alice', '', 'Alice')")
+        for mid, cid, sender, ts_ms, txt in messages:
+            conn.execute(
+                "INSERT OR REPLACE INTO _message VALUES (?, ?, ?, ?, ?, 0, '{}', '{}')",
+                (mid, cid, sender, ts_ms, txt),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_incremental_sync_only_fetches_new_messages_after_last_watermark(tmp_path: Path):
+    from line_vault.line_reader import BuiltinLineReader
+
+    mock_line_root = tmp_path / "line_data"
+    edb_path = mock_line_root / "Data" / "db" / "main.edb"
+    _create_mock_line_edb(
+        edb_path,
+        [
+            (1, "c_inc_group", "u_alice", 1730000001000, "第一則舊訊息"),
+            (2, "c_inc_group", "u_alice", 1730000002000, "第二則舊訊息"),
+        ],
+    )
+
+    vault_dir = tmp_path / "vault_inc"
+    db = VaultDB(vault_dir / "vault.db")
+    archiver = MediaArchiver(vault_dir, db)
+    reader = BuiltinLineReader(mock_line_root)
+    try:
+        # 1. Initial sync on empty vault pulls all 2 messages and stores watermark = 1730000002000.
+        r1 = reader.run_native_sync(archiver, days=0, incremental=True)
+        assert r1["incremental"] is False
+        assert r1["messages_synced"] == 2
+        assert r1["last_sync_timestamp_ms"] == 1730000002000
+        assert db.get_settings()["last_sync_timestamp_ms"] == 1730000002000
+
+        # 2. Repeat incremental sync with no new LINE messages -> 0 messages synced.
+        r2 = reader.run_native_sync(archiver, days=0, incremental=True)
+        assert r2["incremental"] is True
+        assert r2["since_ms"] == 1730000002000
+        assert r2["messages_synced"] == 0
+
+        # 3. Append 2 newer messages to LINE .edb -> incremental sync fetches ONLY those 2 new messages.
+        _create_mock_line_edb(
+            edb_path,
+            [
+                (3, "c_inc_group", "u_alice", 1730000003000, "第三則新訊息"),
+                (4, "c_inc_group", "u_alice", 1730000004000, "第四則新訊息"),
+            ],
+        )
+        r3 = reader.run_native_sync(archiver, days=0, incremental=True)
+        assert r3["incremental"] is True
+        assert r3["since_ms"] == 1730000002000
+        assert r3["messages_synced"] == 2
+        assert r3["last_sync_timestamp_ms"] == 1730000004000
+        assert len(db.search_messages(chat_id="c_inc_group")) == 4
+
+        # 4. Legacy vault upgrade: even if last_sync_timestamp_ms is 0, fallback to DB max line_* timestamp.
+        db.update_settings({"last_sync_timestamp_ms": 0})
+        _create_mock_line_edb(
+            edb_path,
+            [(5, "c_inc_group", "u_alice", 1730000005000, "升級後第五則新訊息")],
+        )
+        r4 = reader.run_native_sync(archiver, days=0, incremental=True)
+        assert r4["incremental"] is True
+        assert r4["since_ms"] == 1730000004000
+        assert r4["messages_synced"] == 1
+        assert len(db.search_messages(chat_id="c_inc_group")) == 5
+    finally:
+        db.close()
+
+
+def test_startup_auto_sync_runs_immediately_and_respects_toggle(tmp_path: Path):
+    import time
+
+    from line_vault.line_reader import BuiltinLineReader
+
+    mock_line_root = tmp_path / "line_startup"
+    edb_path = mock_line_root / "Data" / "db" / "main.edb"
+    _create_mock_line_edb(
+        edb_path,
+        [(10, "c_inc_group", "u_alice", 1730000010000, "上次的舊訊息")],
+    )
+
+    vault_dir = tmp_path / "vault_startup"
+    db_init = VaultDB(vault_dir / "vault.db")
+    archiver_init = MediaArchiver(vault_dir, db_init)
+    BuiltinLineReader(mock_line_root).run_native_sync(archiver_init, days=0, incremental=False)
+    db_init.close()
+
+    # Add a new message that arrived while LINE Vault was closed.
+    _create_mock_line_edb(
+        edb_path,
+        [(11, "c_inc_group", "u_alice", 1730000020000, "關閉期間收到的新訊息")],
+    )
+
+    direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    # 1. Startup with auto_sync_on_startup=True (default) syncs immediately without waiting 5 mins.
+    srv = create_server(
+        vault_dir=vault_dir,
+        host="127.0.0.1",
+        port=0,
+        enable_auto_updater=True,
+        reader_factory=lambda: BuiltinLineReader(mock_line_root),
+    )
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    base_url = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        deadline = time.time() + 8.0
+        final_status = None
+        while time.time() < deadline:
+            with direct_opener.open(f"{base_url}/api/status", timeout=5) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            if st.get("startup_sync", {}).get("state") in ("done", "error", "skipped"):
+                final_status = st
+                break
+            time.sleep(0.1)
+
+        assert final_status is not None
+        assert final_status["startup_sync"]["state"] == "done"
+        assert final_status["startup_sync"]["incremental"] is True
+        assert final_status["startup_sync"]["messages_synced"] == 1
+        assert final_status["stats"]["total_messages"] == 2
+    finally:
+        if getattr(srv, "auto_updater", None):
+            srv.auto_updater.stop()
+        srv.shutdown()
+        srv.server_close()
+        srv.RequestHandlerClass.db.close()
+
+    # 2. Disabling auto_sync_on_startup skips startup sync cleanly.
+    db_toggle = VaultDB(vault_dir / "vault.db")
+    db_toggle.update_settings({"auto_sync_on_startup": False})
+    db_toggle.close()
+
+    _create_mock_line_edb(
+        edb_path,
+        [(12, "c_inc_group", "u_alice", 1730000030000, "停用啟動同步後的新訊息")],
+    )
+    srv2 = create_server(
+        vault_dir=vault_dir,
+        host="127.0.0.1",
+        port=0,
+        enable_auto_updater=True,
+        reader_factory=lambda: BuiltinLineReader(mock_line_root),
+    )
+    th2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+    th2.start()
+    base_url2 = f"http://127.0.0.1:{srv2.server_port}"
+    try:
+        deadline = time.time() + 5.0
+        skipped_status = None
+        while time.time() < deadline:
+            with direct_opener.open(f"{base_url2}/api/status", timeout=5) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            if st.get("startup_sync", {}).get("state") == "skipped":
+                skipped_status = st
+                break
+            time.sleep(0.1)
+
+        assert skipped_status is not None
+        assert skipped_status["startup_sync"]["state"] == "skipped"
+        assert skipped_status["stats"]["total_messages"] == 2
+    finally:
+        if getattr(srv2, "auto_updater", None):
+            srv2.auto_updater.stop()
+        srv2.shutdown()
+        srv2.server_close()
+        srv2.RequestHandlerClass.db.close()

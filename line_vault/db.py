@@ -208,6 +208,19 @@ class VaultDB:
             row = cur.fetchone()
             return int(row[0]) if row and row[0] is not None else None
 
+    def get_latest_message_timestamp_ms(self, *, only_line_synced: bool = True) -> int:
+        """Return the highest synced message timestamp_ms in the vault, or 0 if empty."""
+        with self._lock:
+            cur = self._conn.cursor()
+            if only_line_synced:
+                cur.execute(
+                    "SELECT COALESCE(MAX(timestamp_ms), 0) FROM messages WHERE message_id LIKE 'line_%';"
+                )
+            else:
+                cur.execute("SELECT COALESCE(MAX(timestamp_ms), 0) FROM messages;")
+            row = cur.fetchone()
+            return int(row[0] or 0) if row else 0
+
     def get_settings(self) -> dict:
         """Retrieve settings from settings.json, merging with default settings."""
         default_storage = str((self.db_path.parent / "media").resolve())
@@ -225,6 +238,9 @@ class VaultDB:
             "media_subfolder_mode": "flat",
             "auto_update_enabled": True,
             "auto_update_interval_minutes": 5,
+            "auto_sync_on_startup": True,
+            "last_sync_timestamp_ms": 0,
+            "last_sync_at": "",
             "cloud_mirror_enabled": False,
             "cloud_mirror_mode": "webhook",
             "cloud_mirror_endpoint": "",

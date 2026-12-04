@@ -106,10 +106,15 @@ def launch_gui(
             port_busy = probe.connect_ex((host, port)) == 0
 
     try:
-        server = create_server(vault_dir=v_dir, host=host, port=0 if port_busy else port)
+        server = create_server(
+            vault_dir=v_dir,
+            host=host,
+            port=0 if port_busy else port,
+            enable_auto_updater=True,
+        )
     except OSError:
         # Port still in use by another application; bind to any available ephemeral port
-        server = create_server(vault_dir=v_dir, host=host, port=0)
+        server = create_server(vault_dir=v_dir, host=host, port=0, enable_auto_updater=True)
 
     actual_port = server.server_port
     app_url = f"http://{host}:{actual_port}"
@@ -169,6 +174,8 @@ def launch_gui(
     except KeyboardInterrupt:
         pass
     finally:
+        if getattr(server, "auto_updater", None):
+            server.auto_updater.stop()
         server.shutdown()
         server.server_close()
         if app_proc is not None and app_proc.poll() is None:
