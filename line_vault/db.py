@@ -161,9 +161,20 @@ class VaultDB:
         with self._lock:
             self._conn.close()
 
+    def get_message_timestamp_ms(self, message_id: str) -> int | None:
+        """Return timestamp_ms for a message_id, or None if absent."""
+        if not message_id:
+            return None
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT timestamp_ms FROM messages WHERE message_id = ?;", (message_id,))
+            row = cur.fetchone()
+            return int(row[0]) if row and row[0] is not None else None
+
     def get_settings(self) -> dict:
         """Retrieve settings from settings.json, merging with default settings."""
         default_storage = str((self.db_path.parent / "media").resolve())
+        valid_layouts = ("flat", "year_month", "media_type", "year_month_and_type")
         defaults = {
             "auto_download_stickers": True,
             "auto_download_images": True,
@@ -171,6 +182,7 @@ class VaultDB:
             "auto_download_files": True,
             "media_storage_dir": default_storage,
             "organize_by_chat_name": True,
+            "media_subfolder_mode": "flat",
             "auto_update_enabled": True,
             "auto_update_interval_minutes": 5,
         }
@@ -197,6 +209,8 @@ class VaultDB:
             merged.update(loaded)
             if not merged.get("media_storage_dir"):
                 merged["media_storage_dir"] = default_storage
+            if merged.get("media_subfolder_mode") not in valid_layouts:
+                merged["media_subfolder_mode"] = "flat"
             return merged
 
     def update_settings(self, new_settings: dict) -> dict:
@@ -215,7 +229,15 @@ class VaultDB:
                         except (ValueError, TypeError):
                             continue
                     elif isinstance(current[k], str):
-                        current[k] = str(v)
+                        val_str = str(v)
+                        if k == "media_subfolder_mode" and val_str not in (
+                            "flat",
+                            "year_month",
+                            "media_type",
+                            "year_month_and_type",
+                        ):
+                            continue
+                        current[k] = val_str
             try:
                 self._settings_path.write_text(
                     json.dumps(current, ensure_ascii=False, indent=2),

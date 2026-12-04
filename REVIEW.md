@@ -1,10 +1,10 @@
 # Repository Review (Windows 11 Native)
 
 - **Review Date**: 2026-12-04
-- **Review Baseline**: `v1.4.10` (`7f7929a`)
+- **Review Baseline**: `v1.5.0`
 - **Target Repository**: `SanHsien/line-vault`
 - **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
-- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL、依賴新鮮度與單一最新 Release `v1.4.10` 全數綠燈。
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL、依賴新鮮度與單一最新 Release `v1.5.0` 全數綠燈。
 
 ## 審查結論
 
@@ -15,11 +15,11 @@
 ## 本輪實證與檢查
 
 ```text
-git rev-parse HEAD -> 7f7929a (v1.4.10)
+git rev-parse HEAD -> v1.5.0
 gh repo set-default --view -> SanHsien/line-vault
 python tools\check_dependency_freshness.py -> All declared dependencies are fresh
-pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 11 docs links OK)
-pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (130 pytest + 8 Node regression tests)
+pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 12 docs links OK)
+pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (131 pytest + 8 Node regression tests)
 gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alerts
 ```
 

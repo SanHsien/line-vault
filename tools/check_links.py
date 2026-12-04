@@ -35,6 +35,7 @@ MAINTAINED_DOCUMENTS = (
     "docs/DECISIONS.md",
     "docs/ROADMAP.md",
     "docs/ROADMAP.en.md",
+    "docs/ACCEPTANCE_2026-12-04.md",
     ".github/pull_request_template.md",
 )
 

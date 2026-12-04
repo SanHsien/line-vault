@@ -610,6 +610,11 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             updated = self.db.update_settings(body)
             return self._send_json(updated)
 
+        # POST /api/settings/migrate-layout
+        if path == "/api/settings/migrate-layout":
+            res = self.archiver.migrate_media_subfolder_layout()
+            return self._send_json({"success": True, "migration": res})
+
         # POST /api/pick-folder
         if path == "/api/pick-folder":
             body = self._read_json_body()

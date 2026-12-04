@@ -1938,3 +1938,92 @@ def test_duplicate_sticker_messages_all_resolve_media_id(tmp_path: Path):
     assert stats["archived_media_count"] == 3
     assert stats["total_media_bytes"] == 2 * (8 + 32)
     db.close()
+
+
+def test_media_subfolder_layering_and_idempotent_migration(tmp_path: Path):
+    """Verify flat default, year-month / type layering, untouched existing files, and idempotent migration."""
+    import datetime
+    import json
+    import threading
+    import urllib.request
+
+    v_dir = tmp_path / "vault_layer"
+    db = VaultDB(v_dir / "vault.db")
+    archiver = MediaArchiver(v_dir, db)
+
+    # 1. Default stays 'flat'; invalid setting values are rejected
+    assert db.get_settings()["media_subfolder_mode"] == "flat"
+    db.update_settings({"media_subfolder_mode": "invalid_mode"})
+    assert db.get_settings()["media_subfolder_mode"] == "flat"
+
+    ts_2026_11 = int(datetime.datetime(2026, 11, 15, 10, 0, 0).timestamp() * 1000)
+    db.upsert_chat("c_big", "大型群組")
+    db.upsert_message(message_id="m_img1", chat_id="c_big", timestamp_ms=ts_2026_11, content_type="image")
+    db.upsert_message(message_id="m_stk1", chat_id="c_big", timestamp_ms=ts_2026_11, content_type="sticker")
+    db.upsert_message(message_id="m_stk2", chat_id="c_big", timestamp_ms=ts_2026_11, content_type="sticker")
+
+    key_b64 = generate_key_material()
+    jpg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00`\x00`\x00\x00" + b"Z" * 64
+    enc_jpg = encrypt_e2ee_media(jpg_bytes, key_b64)
+    rec_flat = archiver.archive_encrypted_bytes("m_img1", "c_big", enc_jpg, key_b64, "p.jpg")
+    flat_file = v_dir / rec_flat["vault_rel_path"]
+    assert flat_file.is_file()
+    assert flat_file.parent.name == "大型群組"
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x22" * 32
+    archiver.download_and_archive_sticker("c_big", "m_stk1", "901", chat_name="大型群組", fetcher=lambda _: png_bytes)
+    archiver.download_and_archive_sticker("c_big", "m_stk2", "901", chat_name="大型群組", fetcher=lambda _: png_bytes)
+    flat_stk = v_dir / "media" / "大型群組" / "sticker_901.png"
+    assert flat_stk.is_file()
+
+    # 2. Switching mode to year_month_and_type does NOT automatically move existing files
+    db.update_settings({"media_subfolder_mode": "year_month_and_type"})
+    assert flat_file.is_file()
+    assert flat_stk.is_file()
+
+    # Newly archived file goes into <chat>/2026-11/files/
+    db.upsert_message(message_id="m_pdf1", chat_id="c_big", timestamp_ms=ts_2026_11, content_type="file")
+    pdf_bytes = b"%PDF-1.7\n" + b"X" * 40
+    rec_pdf = archiver.archive_encrypted_bytes("m_pdf1", "c_big", encrypt_e2ee_media(pdf_bytes, key_b64), key_b64, "doc.pdf")
+    pdf_file = v_dir / rec_pdf["vault_rel_path"]
+    assert pdf_file.is_file()
+    assert pdf_file.parts[-3:-1] == ("2026-11", "files")
+
+    db.close()
+
+    # 3. Run migration via REST API and verify idempotency + shared sticker deduplication + file serving
+    srv = create_server(vault_dir=v_dir, host="127.0.0.1", port=0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    base_url = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        req = urllib.request.Request(f"{base_url}/api/settings/migrate-layout", data=b"{}", method="POST")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            mig1 = json.loads(resp.read().decode("utf-8"))["migration"]
+        assert mig1["moved_files"] == 2  # 1 jpg + 1 shared sticker png
+        assert mig1["updated_records"] == 3  # 1 jpg + 2 sticker rows sharing the png
+        assert mig1["already_aligned"] == 1  # pdf was already in 2026-11/files
+        assert not flat_file.exists()
+        assert not flat_stk.exists()
+        assert (v_dir / "media" / "大型群組" / "2026-11" / "images" / flat_file.name).is_file()
+        assert (v_dir / "media" / "大型群組" / "2026-11" / "stickers" / "sticker_901.png").is_file()
+
+        # Re-running migration is idempotent (0 moves)
+        req2 = urllib.request.Request(f"{base_url}/api/settings/migrate-layout", data=b"{}", method="POST")
+        req2.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req2, timeout=5) as resp2:
+            mig2 = json.loads(resp2.read().decode("utf-8"))["migration"]
+        assert mig2["moved_files"] == 0
+        assert mig2["already_aligned"] == 4
+
+        # Media file serving and byte deduplication remain intact after migration
+        with urllib.request.urlopen(f"{base_url}/api/media/file/{rec_flat['media_id']}", timeout=5) as mresp:
+            assert mresp.read() == jpg_bytes
+        with urllib.request.urlopen(f"{base_url}/api/status", timeout=5) as sresp:
+            st = json.loads(sresp.read().decode("utf-8"))["stats"]
+            assert st["total_media_bytes"] == len(jpg_bytes) + len(png_bytes) + len(pdf_bytes)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        srv.RequestHandlerClass.db.close()

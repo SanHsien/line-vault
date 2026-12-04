@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -71,6 +72,181 @@ class MediaArchiver:
                 return root
         return self.media_dir
 
+    @staticmethod
+    def _type_bucket_folder(media_type: str, source_role: str = "original") -> str:
+        """Map media_type and source_role to a stable subfolder bucket name."""
+        if source_role == "sticker":
+            return "stickers"
+        if media_type == "image":
+            return "images"
+        if media_type == "video":
+            return "videos"
+        if media_type == "audio":
+            return "audio"
+        return "files"
+
+    @staticmethod
+    def _format_year_month(timestamp_ms: int | None) -> str:
+        """Format millisecond timestamp as YYYY-MM in local timezone (or current month if invalid)."""
+        if timestamp_ms and timestamp_ms > 0:
+            try:
+                ts_sec = timestamp_ms / 1000.0 if timestamp_ms > 10_000_000_000 else float(timestamp_ms)
+                dt = datetime.datetime.fromtimestamp(ts_sec)
+                return dt.strftime("%Y-%m")
+            except (ValueError, OSError, OverflowError):
+                pass
+        return datetime.datetime.now().strftime("%Y-%m")
+
+    def _resolve_media_folder(
+        self,
+        chat_id: str,
+        chat_name: str | None = None,
+        *,
+        message_id: str | None = None,
+        media_type: str = "file",
+        source_role: str = "original",
+        timestamp_ms: int | None = None,
+    ) -> Path:
+        """Resolve target directory honoring chat folder + optional year-month / media-type layering."""
+        storage_root = self._get_storage_root()
+        folder_name = self._get_chat_folder_name(chat_id, chat_name)
+        target = storage_root / folder_name
+
+        settings = self.db.get_settings() if hasattr(self, "db") and self.db else {}
+        mode = settings.get("media_subfolder_mode", "flat")
+        if mode in ("year_month", "year_month_and_type"):
+            eff_ts = timestamp_ms
+            if (eff_ts is None or eff_ts <= 0) and message_id and hasattr(self, "db") and self.db:
+                eff_ts = self.db.get_message_timestamp_ms(message_id)
+            target = target / self._format_year_month(eff_ts)
+        if mode in ("media_type", "year_month_and_type"):
+            target = target / self._type_bucket_folder(media_type, source_role)
+
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def migrate_media_subfolder_layout(self) -> dict:
+        """Idempotently reorganize existing archived media files into the configured subfolder layout."""
+        storage_root = self._get_storage_root()
+        base_vault = self.vault_dir.resolve()
+
+        with self.db._lock:
+            cur = self.db._conn.cursor()
+            cur.execute(
+                """
+                SELECT
+                    mf.media_id,
+                    mf.message_id,
+                    mf.chat_id,
+                    mf.media_type,
+                    mf.source_role,
+                    mf.vault_rel_path,
+                    m.timestamp_ms,
+                    c.chat_name
+                FROM media_files mf
+                LEFT JOIN messages m ON mf.message_id = m.message_id
+                LEFT JOIN chats c ON mf.chat_id = c.chat_id
+                ORDER BY mf.archived_at ASC, mf.media_id ASC;
+                """
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+
+        moved_files = 0
+        updated_records = 0
+        already_aligned = 0
+        missing_files = 0
+        moved_source_map: dict[Path, Path] = {}
+        touched_old_dirs: set[Path] = set()
+        updates: list[tuple[str, str]] = []
+
+        for row in rows:
+            rel_path = row.get("vault_rel_path") or ""
+            if not rel_path:
+                missing_files += 1
+                continue
+            old_path = Path(rel_path)
+            if not old_path.is_absolute():
+                old_abs = (base_vault / old_path).resolve()
+                if not old_abs.is_file():
+                    cand = (storage_root / old_path).resolve()
+                    if cand.is_file():
+                        old_abs = cand
+            else:
+                old_abs = old_path.resolve()
+
+            target_dir = self._resolve_media_folder(
+                chat_id=row["chat_id"],
+                chat_name=row.get("chat_name"),
+                message_id=row.get("message_id"),
+                media_type=row.get("media_type") or "file",
+                source_role=row.get("source_role") or "original",
+                timestamp_ms=row.get("timestamp_ms"),
+            )
+            new_abs = (target_dir / old_abs.name).resolve()
+
+            if old_abs == new_abs:
+                already_aligned += 1
+                continue
+
+            if old_abs in moved_source_map:
+                final_abs = moved_source_map[old_abs]
+            elif old_abs.is_file():
+                touched_old_dirs.add(old_abs.parent)
+                if new_abs.is_file():
+                    try:
+                        old_abs.unlink()
+                    except OSError:
+                        pass
+                else:
+                    shutil.move(str(old_abs), str(new_abs))
+                moved_source_map[old_abs] = new_abs
+                final_abs = new_abs
+                moved_files += 1
+            elif new_abs.is_file():
+                final_abs = new_abs
+            else:
+                missing_files += 1
+                continue
+
+            try:
+                new_rel = final_abs.relative_to(base_vault).as_posix()
+            except ValueError:
+                new_rel = str(final_abs)
+            if new_rel != rel_path:
+                updates.append((new_rel, row["media_id"]))
+                updated_records += 1
+
+        if updates:
+            with self.db._lock, self.db._conn:
+                self.db._conn.executemany(
+                    "UPDATE media_files SET vault_rel_path = ? WHERE media_id = ?;",
+                    updates,
+                )
+
+        # Clean up empty intermediate layer directories (never remove storage_root or chat root folders)
+        for old_dir in sorted(touched_old_dirs, key=lambda p: len(p.parts), reverse=True):
+            curr = old_dir
+            while curr != storage_root and storage_root in curr.parents and curr.parent != storage_root:
+                try:
+                    next(curr.iterdir())
+                    break
+                except StopIteration:
+                    try:
+                        curr.rmdir()
+                    except OSError:
+                        break
+                    curr = curr.parent
+                except OSError:
+                    break
+
+        return {
+            "mode": self.db.get_settings().get("media_subfolder_mode", "flat"),
+            "moved_files": moved_files,
+            "updated_records": updated_records,
+            "already_aligned": already_aligned,
+            "missing_files": missing_files,
+        }
+
     def archive_encrypted_bytes(
         self,
         message_id: str,
@@ -84,11 +260,13 @@ class MediaArchiver:
         decrypted_bytes = decrypt_e2ee_media(encrypted_data, material_b64)
         info = sniff_media_format(decrypted_bytes, fallback_filename)
 
-        folder_name = self._get_chat_folder_name(chat_id)
         safe_msg = _sanitize_path_part(message_id)
-        storage_root = self._get_storage_root()
-        chat_folder = storage_root / folder_name
-        chat_folder.mkdir(parents=True, exist_ok=True)
+        chat_folder = self._resolve_media_folder(
+            chat_id,
+            message_id=message_id,
+            media_type=info["media_type"],
+            source_role=source_role,
+        )
 
         sha10 = info["sha256"][:10]
         ext = info["ext"]
@@ -200,11 +378,13 @@ class MediaArchiver:
                     if info.get("format") == "bin" or info.get("media_type") not in ("image", "video"):
                         # Thumbnail is still encrypted or undecodable; do not save corrupt file with .jpg extension
                         return {"status": "thumb_undecodable", "message_id": message_id}
-                    folder_name = self._get_chat_folder_name(chat_id)
                     safe_msg = _sanitize_path_part(message_id)
-                    storage_root = self._get_storage_root()
-                    chat_folder = storage_root / folder_name
-                    chat_folder.mkdir(parents=True, exist_ok=True)
+                    chat_folder = self._resolve_media_folder(
+                        chat_id,
+                        message_id=message_id,
+                        media_type="image",
+                        source_role="thumbnail",
+                    )
 
                     dest_file = chat_folder / f"{safe_msg}_thumb_{info['sha256'][:8]}{info['ext']}"
                     with open(dest_file, "wb") as f:
@@ -277,11 +457,13 @@ class MediaArchiver:
             return {"status": "read_error", "message_id": message_id, "error": str(exc)}
 
         info = sniff_media_format(file_bytes, fallback_filename or src_path.name)
-        folder_name = self._get_chat_folder_name(chat_id)
         safe_msg = _sanitize_path_part(message_id)
-        storage_root = self._get_storage_root()
-        chat_folder = storage_root / folder_name
-        chat_folder.mkdir(parents=True, exist_ok=True)
+        chat_folder = self._resolve_media_folder(
+            chat_id,
+            message_id=message_id,
+            media_type=info["media_type"],
+            source_role=source_role,
+        )
 
         eff_filename = fallback_filename or src_path.name
         dest_file = chat_folder / f"{safe_msg}_{info['sha256'][:8]}{info['ext']}"
@@ -341,13 +523,10 @@ class MediaArchiver:
             hash_map[h] = c
 
         total_linked = 0
-        storage_root = self._get_storage_root()
 
         for chash, chat_info in hash_map.items():
             cid = chat_info["chat_id"]
             cname = chat_info.get("chat_name") or cid
-            folder_name = self._get_chat_folder_name(cid, cname)
-            chat_folder = storage_root / folder_name
 
             # Look for Cache/*/<chash>/**/*
             candidate_files: list[Path] = []
@@ -374,7 +553,14 @@ class MediaArchiver:
                     if info["format"] in ("bin", "unknown"):
                         continue
 
-                    chat_folder.mkdir(parents=True, exist_ok=True)
+                    mtime_ms = int(f.stat().st_mtime * 1000)
+                    chat_folder = self._resolve_media_folder(
+                        cid,
+                        cname,
+                        media_type=info["media_type"],
+                        source_role="cache_recovery",
+                        timestamp_ms=mtime_ms,
+                    )
                     dest_file = chat_folder / f"cache_{info['sha256'][:10]}{info['ext']}"
                     if not dest_file.exists():
                         with open(dest_file, "wb") as out:
@@ -459,10 +645,14 @@ class MediaArchiver:
                 ext = info["ext"]
                 safe_name = candidate.name if candidate.name.endswith(ext) else f"{candidate.stem}{ext}"
 
-                folder_name = self._get_chat_folder_name(chat_id, "本機 LINE 快取掃描歸檔")
-                storage_root = self._get_storage_root()
-                chat_folder = storage_root / folder_name
-                chat_folder.mkdir(parents=True, exist_ok=True)
+                chat_folder = self._resolve_media_folder(
+                    chat_id,
+                    "本機 LINE 快取掃描歸檔",
+                    message_id=msg_id,
+                    media_type=info["media_type"],
+                    source_role="original",
+                    timestamp_ms=mtime_ms,
+                )
                 dest_file = chat_folder / f"{msg_id}{ext}"
                 dest_file.write_bytes(restored)
 
@@ -525,10 +715,13 @@ class MediaArchiver:
         if not stk_id_str:
             return {"status": "invalid_sticker_id", "message_id": message_id}
 
-        folder_name = self._get_chat_folder_name(chat_id, chat_name)
-        storage_root = self._get_storage_root()
-        chat_folder = storage_root / folder_name
-        chat_folder.mkdir(parents=True, exist_ok=True)
+        chat_folder = self._resolve_media_folder(
+            chat_id,
+            chat_name,
+            message_id=message_id,
+            media_type="image",
+            source_role="sticker",
+        )
 
         dest_file = chat_folder / f"sticker_{stk_id_str}.png"
         media_id = f"m_stk_{_sanitize_path_part(message_id)}_{stk_id_str}"
