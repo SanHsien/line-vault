@@ -187,6 +187,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const inputLineDataDir = document.getElementById("inputLineDataDir");
   const inputMediaStorageDir = document.getElementById("inputMediaStorageDir");
   const btnPickMediaDir = document.getElementById("btnPickMediaDir");
+  const selectMediaSubfolderMode = document.getElementById("selectMediaSubfolderMode");
+  const btnMigrateMediaLayout = document.getElementById("btnMigrateMediaLayout");
   const chkAutoStickers = document.getElementById("chkAutoStickers");
   const chkAutoImages = document.getElementById("chkAutoImages");
   const chkAutoVideos = document.getElementById("chkAutoVideos");
@@ -1492,6 +1494,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (resSet.ok) {
         const cfg = await resSet.json();
         if (inputMediaStorageDir) inputMediaStorageDir.value = cfg.media_storage_dir || "";
+        if (selectMediaSubfolderMode) selectMediaSubfolderMode.value = cfg.media_subfolder_mode || "flat";
         if (chkAutoStickers) chkAutoStickers.checked = !!cfg.auto_download_stickers;
         if (chkAutoImages) chkAutoImages.checked = !!cfg.auto_download_images;
         if (chkAutoVideos) chkAutoVideos.checked = !!cfg.auto_download_videos;
@@ -1509,6 +1512,42 @@ document.addEventListener("DOMContentLoaded", () => {
   if (chkAutoVideos) chkAutoVideos.addEventListener("change", (e) => saveSettings({ auto_download_videos: e.target.checked }));
   if (chkAutoFiles) chkAutoFiles.addEventListener("change", (e) => saveSettings({ auto_download_files: e.target.checked }));
   if (inputMediaStorageDir) inputMediaStorageDir.addEventListener("change", (e) => saveSettings({ media_storage_dir: e.target.value.trim() }));
+  if (selectMediaSubfolderMode) {
+    selectMediaSubfolderMode.addEventListener("change", async (e) => {
+      await saveSettings({ media_subfolder_mode: e.target.value });
+      showToast(
+        currentLang === "en"
+          ? "Subfolder layout saved (existing files stay put unless you click Organize Existing)"
+          : "已儲存分層方式（新歸檔即套用；既有檔案保留原位，可按「整理既有檔案」遷移）",
+        "🗂️"
+      );
+    });
+  }
+  if (btnMigrateMediaLayout) {
+    btnMigrateMediaLayout.addEventListener("click", async () => {
+      try {
+        btnMigrateMediaLayout.disabled = true;
+        if (selectMediaSubfolderMode) {
+          await saveSettings({ media_subfolder_mode: selectMediaSubfolderMode.value });
+        }
+        const res = await fetch("/api/settings/migrate-layout", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || "遷移失敗");
+        const m = data.migration || {};
+        showToast(
+          currentLang === "en"
+            ? `Layout organized (${m.mode}): moved ${m.moved_files || 0} files, ${m.already_aligned || 0} already aligned`
+            : `分層整理完成（${m.mode}）：搬移 ${m.moved_files || 0} 個實體檔、更新 ${m.updated_records || 0} 筆紀錄（${m.already_aligned || 0} 筆原已對齊）`,
+          "✅"
+        );
+        if (currentChatId) loadCenterContent();
+      } catch (err) {
+        showToast("整理既有檔案失敗: " + err.message, "❌");
+      } finally {
+        btnMigrateMediaLayout.disabled = false;
+      }
+    });
+  }
   if (inputAutoUpdateInterval) inputAutoUpdateInterval.addEventListener("change", (e) => saveSettings({ auto_update_interval_minutes: parseInt(e.target.value, 10) || 5 }));
 
   if (btnPickMediaDir) {
@@ -2096,6 +2135,28 @@ document.addEventListener("DOMContentLoaded", () => {
           <li><b>Default Location</b>: <code>line-vault/media</code> inside the application directory.</li>
           <li><b>Auto-Categorization</b>: Automatically creates subfolders named after each chat (e.g. 'Family Group', 'Leo Deals').</li>
           <li><b>Customization</b>: You can choose an external drive, OneDrive, or NAS path at any time.</li>
+        </ul>
+      `
+    },
+    media_subfolder: {
+      title_zh: "🗂️ 聊天室媒體子資料夾分層與無損遷移",
+      title_en: "🗂️ Media Subfolder Layering & Safe Migration",
+      badge_zh: "支援年-月／檔案類型・可重跑遷移",
+      badge_en: "Year-Month / File-Type・Idempotent Migration",
+      body_zh: `
+        <p><b>解決大型群組單一資料夾破千檔案難以瀏覽的問題：</b></p>
+        <ul style="padding-left:18px;margin:6px 0;">
+          <li><b>預設維持現狀（單層）</b>：維持 <code>聊天室名稱/檔案</code>，完全不變動習慣。</li>
+          <li><b>可選分層</b>：可改依 <code>YYYY-MM</code>（年-月）、<code>images / videos / stickers / files</code>（類型）或兩者組合自動分層存放新歸檔媒體。</li>
+          <li><b>既有檔案安全原則</b>：切換選單時<b>不會自動搬動既有檔案</b>（舊檔在原位依然正常顯示）；點擊「🗂️ 整理既有檔案」才會執行無損遷移並同步更新資料庫路徑，且支援重複執行。</li>
+        </ul>
+      `,
+      body_en: `
+        <p><b>Keep large chat folders easy to browse in File Explorer:</b></p>
+        <ul style="padding-left:18px;margin:6px 0;">
+          <li><b>Default (Flat)</b>: Keeps <code>ChatName/file</code> unchanged.</li>
+          <li><b>Layering Modes</b>: Organize newly archived files under <code>YYYY-MM</code>, <code>images / videos / stickers / files</code>, or both.</li>
+          <li><b>Safe Existing Files</b>: Changing the dropdown leaves existing files untouched; click 'Organize Existing' to run an idempotent migration whenever you want.</li>
         </ul>
       `
     },
