@@ -1040,9 +1040,19 @@ class BuiltinLineReader:
                 break
 
         # 4. Automatically correlate and recover orphan media from LINE Cache into chat folders
-        if not use_incremental or messages_synced > 0:
+        if not use_incremental:
             try:
                 recovered_count = archiver.auto_link_cached_media_to_chats(cache_root)
+                media_archived += recovered_count
+            except (OSError, ValueError, sqlite3.Error):
+                pass
+        elif messages_synced > 0 and synced_chat_ids:
+            try:
+                recovered_count = archiver.auto_link_cached_media_to_chats(
+                    cache_root,
+                    chat_ids=synced_chat_ids,
+                    since_ms=cutoff_ms,
+                )
                 media_archived += recovered_count
             except (OSError, ValueError, sqlite3.Error):
                 pass
@@ -1194,12 +1204,12 @@ class BuiltinLineReader:
                     )
                     messages_synced += 1
 
-        # 3. Scan and deobfuscate standalone media cache files (skip during no-op incremental runs)
+        # 3. Scan and deobfuscate standalone media cache files (skip on incremental real-DB runs)
         cache_chat_id = "c_local_line_scan"
         cache_chat_title = "本機 LINE 快取防過期媒體庫"
         files_inspected = 0
 
-        if not (is_incremental_run and decrypted_real_db and messages_synced == 0):
+        if not (is_incremental_run and decrypted_real_db):
             try:
                 for candidate in self.root.rglob("*"):
                     if not candidate.is_file():

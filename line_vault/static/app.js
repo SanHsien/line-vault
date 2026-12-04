@@ -401,6 +401,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // API Calls
   let startupSyncHandled = false;
+  let startupSyncPollStartedAt = 0;
+  let startupSyncErrorCount = 0;
 
   async function fetchStatus() {
     try {
@@ -416,6 +418,14 @@ document.addEventListener("DOMContentLoaded", () => {
       if (mainVersionBadge && data.version) {
         mainVersionBadge.textContent = `v${data.version}`;
       }
+      if (
+        startupSyncPollStartedAt > 0 &&
+        data.startup_sync &&
+        data.startup_sync.state !== "running" &&
+        globalSyncBanner
+      ) {
+        globalSyncBanner.style.setProperty("display", "none", "important");
+      }
       return data;
     } catch (err) {
       console.error("fetchStatus error", err);
@@ -424,22 +434,40 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function pollStartupSyncStatus(attempt = 0) {
-    if (startupSyncHandled || attempt > 60) return;
+    if (startupSyncHandled) return;
+    if (startupSyncPollStartedAt === 0) startupSyncPollStartedAt = Date.now();
     const data = await fetchStatus();
-    if (!data || !data.startup_sync) return;
+    if (!data || !data.startup_sync) {
+      startupSyncErrorCount += 1;
+      if (startupSyncErrorCount >= 3) {
+        startupSyncHandled = true;
+        if (globalSyncBanner) globalSyncBanner.style.setProperty("display", "none", "important");
+        return;
+      }
+      setTimeout(() => pollStartupSyncStatus(attempt + 1), 2000);
+      return;
+    }
+    startupSyncErrorCount = 0;
     const ss = data.startup_sync;
     if (ss.state === "running") {
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - startupSyncPollStartedAt) / 1000));
+      const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
+      const ssTxt = String(elapsedSec % 60).padStart(2, "0");
       if (globalSyncBanner) globalSyncBanner.style.setProperty("display", "flex", "important");
       if (globalSyncBannerText) {
         globalSyncBannerText.textContent = currentLang === "en"
-          ? "Auto-syncing new LINE messages since last sync..."
-          : "開啟自動增量同步中（僅同步上次之後的新增 LINE 訊息）...";
+          ? `Auto-syncing new LINE messages since last sync... Elapsed ${mm}:${ssTxt}`
+          : `開啟自動增量同步中（僅同步上次之後的新增 LINE 訊息）... 已耗時 ${mm}:${ssTxt}`;
       }
-      setTimeout(() => pollStartupSyncStatus(attempt + 1), 1500);
+      setTimeout(() => pollStartupSyncStatus(attempt + 1), 2000);
       return;
     }
     startupSyncHandled = true;
     if (globalSyncBanner) globalSyncBanner.style.setProperty("display", "none", "important");
+    if (ss.state === "error") {
+      showToast(`開啟自動同步未完成: ${ss.error || "未知錯誤"}`, "⚠️");
+      return;
+    }
     if (ss.state === "done" && (ss.messages_synced > 0 || ss.media_archived > 0)) {
       showToast(
         currentLang === "en"

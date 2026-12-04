@@ -321,12 +321,21 @@ class MediaArchiver:
         candidate_paths: list[Path] = []
         if declared_bytes > 0 and material_b64:
             # 1. Standard LINE 26.x cache pattern: <account_bucket>/<chat_hash>/m/
-            for match in root.glob(f"*/{chat_hash}/m/*"):
-                if match.is_file() and match.stat().st_size == expected_size:
-                    candidate_paths.append(match)
+            has_chat_bucket = False
+            for bucket in root.glob(f"*/{chat_hash}"):
+                if bucket.is_dir():
+                    has_chat_bucket = True
+                    m_dir = bucket / "m"
+                    if m_dir.is_dir():
+                        try:
+                            for match in m_dir.iterdir():
+                                if match.is_file() and match.stat().st_size == expected_size:
+                                    candidate_paths.append(match)
+                        except OSError:
+                            continue
 
-            # 2. Bounded fallback search in cache_root if specific hash folder not matched
-            if not candidate_paths:
+            # 2. Bounded fallback search only when this chat has no dedicated bucket folder
+            if not candidate_paths and not has_chat_bucket:
                 inspected = 0
                 for f in root.rglob("*"):
                     inspected += 1
@@ -506,8 +515,18 @@ class MediaArchiver:
         )
         return {"status": "archived", "media": record, "source_role": source_role}
 
-    def auto_link_cached_media_to_chats(self, cache_root: Path | str) -> int:
-        """Scan cache directory, correlate subfolders matching sha1(chat_id), and auto-archive media into chat folders without manual user clicks."""
+    def auto_link_cached_media_to_chats(
+        self,
+        cache_root: Path | str,
+        *,
+        chat_ids: list[str] | set[str] | None = None,
+        since_ms: int | None = None,
+    ) -> int:
+        """Scan cache directory, correlate subfolders matching sha1(chat_id), and auto-archive media.
+
+        When ``chat_ids`` or ``since_ms`` is supplied (incremental sync), only those chats and
+        recently modified cache files are inspected to avoid re-hashing the entire historical cache.
+        """
         root = Path(cache_root).resolve()
         if not root.exists():
             return 0
@@ -515,6 +534,13 @@ class MediaArchiver:
         chats = self.db.list_chats()
         if not chats:
             return 0
+        if chat_ids is not None:
+            allowed_ids = set(chat_ids)
+            chats = [c for c in chats if c["chat_id"] in allowed_ids]
+            if not chats:
+                return 0
+
+        min_mtime_sec = ((int(since_ms) - 60_000) / 1000.0) if (since_ms and int(since_ms) > 0) else 0.0
 
         hash_map: dict[str, dict] = {}
         for c in chats:
@@ -534,8 +560,14 @@ class MediaArchiver:
                 if m_dir.is_dir():
                     try:
                         for f in m_dir.iterdir():
-                            if f.is_file() and f.stat().st_size > 128:
-                                candidate_files.append(f)
+                            if not f.is_file():
+                                continue
+                            st = f.stat()
+                            if st.st_size <= 128:
+                                continue
+                            if min_mtime_sec > 0.0 and st.st_mtime < min_mtime_sec:
+                                continue
+                            candidate_files.append(f)
                     except OSError:
                         continue
 
