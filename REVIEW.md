@@ -1,45 +1,47 @@
 # Repository Review (Windows 11 Native)
 
-- **Review Date**: 2026-10-31
-- **Review Baseline**: `LV-02` Architecture Upgrade
+- **Review Date**: 2026-12-04
+- **Review Baseline**: `v1.4.10` (`7f7929a`)
 - **Target Repository**: `SanHsien/line-vault`
-- **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14
-- **Status**: 純圖形化桌面應用架構與維護門禁全面上線。
+- **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL、依賴新鮮度與單一最新 Release `v1.4.10` 全數綠燈。
 
 ## 審查結論
 
-`line-vault` 專為 Windows 11 桌面使用者打造，提供對抗 LINE 伺服器暫存過期的本地永久備份、毫秒級全文檢索與 AI 待辦提取能力。依據使用者反饋，本專案已全面捨棄指令列子命令模式，轉為 **100% 純 GUI 桌面架構**，雙擊即可開啟原生獨立無邊框應用程式視窗。
+`line-vault` 專為 Windows 11 桌面使用者打造，提供對抗 LINE 伺服器暫存過期的本地永久備份、內建 `.edb` 唯讀解密與貼圖／快取自動歸檔、毫秒級全文與中文子字串檢索以及 AI 待辦提取能力。專案採 **100% 純 GUI 桌面架構**，雙擊即可開啟獨立無邊框應用程式視窗，並在預設埠被佔用時自動獨佔退避至空閒埠。
 
-本專案同時建立了完整的 SanHsien 維護架構：雙語入口文件（繁體中文與英文鏡像）、Windows 11 原生 PowerShell 開發門禁、產品測試套件、純 Windows CI、依賴新鮮度追蹤與相對連結檢查。
+本輪（2026-12-03 ～ 2026-12-04）完成全庫複審與收尾強化：補齊中央與右側 AI 分析面板非同步過期請求保護與 DOM 安全轉義、修復重複貼圖 `media_id` 共用主鍵造成的缺圖問題（既有金庫開啟即自動對應）、修正儀表板實體媒體容量去重統計、對齊本機與 CI 前端回歸測試，並更新 `cryptography>=51.0.0` 與 `ruff>=0.17.6` 清零 Roadmap 近期維護項目。
 
 ## 本輪實證與檢查
 
 ```text
-git rev-parse HEAD
+git rev-parse HEAD -> 7f7929a (v1.4.10)
 gh repo set-default --view -> SanHsien/line-vault
-pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN
-pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN
+python tools\check_dependency_freshness.py -> All declared dependencies are fresh
+pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 11 docs links OK)
+pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (130 pytest + 8 Node regression tests)
+gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alerts
 ```
 
-- 全代碼庫無 `os.system`、`shell=True`、`eval(`、`exec(` 或 `except Exception: pass`。
-- 所有相對 Markdown 連結皆可解析，無斷鏈。
-- 嚴格阻絕個人資料、`.edb` 快照檔或金鑰落入版本控制。
+- 全代碼庫無 `os.system`、`shell=True`、`eval(`、`exec(` 或寬泛 `except Exception`／`BaseException`。
+- 本機 API 具備 Origin／Host 白名單守衛、常數 allow-list CORS 與自我更新下載 URL／大小嚴格白名單驗證。
+- 所有相對 Markdown 連結皆可解析，無斷鏈；嚴格阻絕個人資料、`.edb` 快照檔或金鑰落入版本控制。
 
 ## 已處理項目 (Remediated Findings)
 
 | ID | 嚴重度 | 說明與處置方案 |
 |---|---|---|
-| R-01 | P1 | **純 GUI 架構轉換**：依使用者要求移除所有終端機指令（`stats`, `search`, `scan`, `seed` 等），改由 `line_vault/cli.py` 自動啟動獨立應用程式視窗，所有操作均可在 GUI 完成。 |
-| R-02 | P2 | **`line-desktop-mcp` 讀取引擎橋接**：實作 `sync_from_mcp_reader`，可直接利用本機記憶體讀取模組取得最新對話與金鑰，全自動在過期前歸檔原檔。 |
-| R-03 | P2 | **例外處理強化**：消除代碼庫中所有 `except Exception: pass`，針對 SQLite、檔案 I/O、Subprocess 均使用具體型別捕獲與結構化回傳。 |
-| R-04 | P2 | **Windows 原生門禁建置**：導入 `tools\bootstrap_dev.ps1`、`tools\dev_check.ps1` 與 `tools\test_product.ps1`，規範統一驗收標準。 |
-| R-05 | P2 | **依賴版本落地**：依 PyPI 最新現行版將 `cryptography`、`pytest`、`ruff` 底限提升，確保依賴新鮮度檢查綠燈。 |
-| R-06 | P3 | **相對文件連結校驗**：導入 `tools/check_links.py` 並納入自動化門禁，防止任何文件斷鏈。 |
-| R-07 | P1 | **修復 CodeQL Alert #1 (`py/path-injection`)**：於 `line_vault/server.py` 實作 `_resolve_safe_scan_dir` 與 `_resolve_safe_reader_script`，使用 `os.path.normpath(os.path.realpath(...))` 搭配 `startswith(base_root)` 嚴格限制掃描路徑範圍，並附路徑穿越攔截測試。 |
-| R-08 | P2 | **Windows 獨立執行檔編譯與單一 Release 政策**：透過 `tools/build_release.ps1` 與 PyInstaller 編譯 `LINE-Vault-win64.exe`（支援 `sys._MEIPASS` 內嵌靜態資源），維持單一最新 Release / Tag 與 `main` 分支保護。 |
-| R-09 | P2 | **右側 AI 分析面板過期請求競態與錯誤 DOM 轉義**：於 `line_vault/static/app.js` 的 `loadChatInsight` 補上 `insightRequestId` sequence guard（避免過期 404 觸發 `POST /api/analyze` 與覆蓋新聊天室），並改由 `renderInsightLoadError` 以 `textContent` 安全輸出錯誤；補齊 `tests/test_center_requests.cjs` 回歸測試。（修復 commit `32617bf`，2026-12-03） |
-| R-10 | P2 | **本機驗收腳本與 CI 對齊**：於 `tools/test_product.ps1` 接入 `node --test tests/test_center_requests.cjs`，避免本機門禁漏測前端回歸。（修復 commit `32617bf`，2026-12-03） |
-| R-11 | P1 | **重複貼圖訊息無法顯示圖案**：`archiver.py` 原以 `m_stk_<STKID>` 作為全域主鍵導致同貼圖僅首則訊息有 `media_files` 關聯；改為依 `message_id` 獨立註冊並於 `db.py` `search_messages` 補建 `idx_media_role_file` 索引與 `file_name` fallback 關聯，既有資料庫無須重新同步即可全數顯示。（修復 commit `949fb1f`，2026-12-03） |
-| R-12 | P3 | **儀表板媒體總容量去重與依賴底限對齊**：`db.py` `get_dashboard_stats()` 改依 `vault_rel_path` 去重計算 `total_media_bytes` 避免共用實體貼圖重複累計容量，並更新 `cryptography>=51.0.0`、`ruff>=0.17.6` 維持依賴新鮮度全綠。（修復 commit `7f7929a`，2026-12-04） |
+| R-01 | P1 | **純 GUI 架構與守護生命週期加固**：移除所有終端機子命令，改由 `line_vault/cli.py` 啟動獨立視窗；移除誤判多行程瀏覽器退出的 `app_proc.poll()` 並將心跳逾時放寬至 180 秒，杜絕背景失焦閃退。（修復 commit `7b801a2`，2026-11-02） |
+| R-02 | P2 | **內建讀取引擎與未快取媒體安全降級**：支援唯讀解密本機 LINE 資料庫與快取自動打撈；未落地媒體與損毀快取區塊安全降級為待快取卡片與透明 PNG，杜絕破圖與外部看圖軟體報錯。（修復 commit `0dc7d47`、`99ae95f`，2026-11-02） |
+| R-03 | P2 | **例外處理與單一版本來源契約**：全面消除寬泛 `except Exception`，由 `tools/tests/test_repo_contracts.py` 強制檢查並確保 `__version__` 為唯一版本號來源。（修復 commit `9284e07`，2026-11-08） |
+| R-04 | P2 | **Windows 原生門禁與連結校驗**：建置 `tools/bootstrap_dev.ps1`、`tools/dev_check.ps1`、`tools/test_product.ps1` 與 `tools/check_links.py`，統一本機與純 Windows CI 驗收標準。 |
+| R-05 | P1 | **修復 CodeQL 路徑注入 (`py/path-injection`) 與 SSRF (`py/full-ssrf`)**：實作 `_resolve_safe_scan_dir`、`_resolve_safe_reader_script` 與 `resolve_update_download_url`／`UpdateRedirectHandler`，限制更新下載僅允許本專案 GitHub Release 資產且設大小上限。（修復 commit `34c62a3`，2026-11-02） |
+| R-06 | P1 | **本機 API Origin／Host 守衛與 HTTP Response Splitting 防護 (`py/http-response-splitting` #13)**：拒絕跨來源與偽造 Host 請求，`Access-Control-Allow-Origin` 僅回送允許清單常數而不回射請求標頭。（修復 commit `9284e07`、`d2d59a0`，2026-11-08） |
+| R-07 | P1 | **Windows 埠位獨佔綁定與衝突自動退避**：新增 `_ExclusiveThreadingHTTPServer`（`allow_reuse_address = False` + `SO_EXCLUSIVEADDRUSE`）並於啟動前探測預設埠，防止與其他佔用 `8765` 的本機服務共綁劫持視窗。（修復 commit `905a36a`，2026-11-29） |
+| R-08 | P2 | **資料庫查詢與寫入效能最佳化**：消除訊息批次重播時的重複 SQLite／FTS5 寫入、修正漢字子字串搜尋被跨聊天室 FTS token 遮蔽問題，並補建 `idx_media_message` 附件索引。（修復 commit `7a116ad`、`5ace0d0`、`4b41b40`，2026-12-02 ～ 2026-12-03） |
+| R-09 | P2 | **中央與右側 AI 分析面板過期請求競態與錯誤 DOM 轉義**：於 `line_vault/static/app.js` 補齊 `centerRequestId` 與 `insightRequestId` sequence guard（避免過期回應與 404 覆蓋新聊天室或觸發多餘分析），錯誤改由 `textContent` 安全渲染。（修復 commit `7fe98de`、`32617bf`，2026-12-03） |
+| R-10 | P2 | **本機驗收腳本與 CI 對齊**：於 `tools/test_product.ps1` 接入 `node --test tests/test_center_requests.cjs`，確保本機與 CI 同步執行 8 項前端回歸測試。（修復 commit `32617bf`，2026-12-03） |
+| R-11 | P1 | **重複貼圖訊息無法顯示圖案**：`archiver.py` 改依 `message_id` 獨立註冊貼圖 `media_id`（磁碟共用同一份 `.png`），並於 `db.py` `search_messages` 補建 `idx_media_role_file` 索引與 `file_name` fallback 關聯，既有金庫免重同步即全數顯示。（修復 commit `949fb1f`，2026-12-03） |
+| R-12 | P3 | **儀表板媒體總容量去重與依賴底限對齊**：`db.py` `get_dashboard_stats()` 改依 `vault_rel_path` 去重計算 `total_media_bytes`，並更新 `cryptography>=51.0.0`、`ruff>=0.17.6` 維持依賴新鮮度全綠。（修復 commit `7f7929a`，2026-12-04） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。
