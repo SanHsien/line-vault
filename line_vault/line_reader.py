@@ -596,11 +596,14 @@ class BuiltinLineReader:
         chat_name_filter: str | None,
         days: int = 0,
         synced_chat_ids: list[str] | None = None,
+        since_ms: int | None = None,
     ) -> tuple[int, int, int]:
         """Query real chats, contacts, messages, and media from decrypted in-memory LINE database."""
         chats_synced = 0
         messages_synced = 0
         media_archived = 0
+        max_msg_ts_ms = int(since_ms or 0)
+        self._last_max_msg_ts_ms = max_msg_ts_ms
         if synced_chat_ids is None:
             synced_chat_ids = []
 
@@ -681,9 +684,22 @@ class BuiltinLineReader:
         except sqlite3.Error:
             pass
 
-        # 3. Determine active chats within requested window (days <= 0 implies all-time without limit)
+        # 3. Determine active chats within requested window (since_ms > 0 => incremental delta; days <= 0 => all-time)
         now_ms = int(time.time() * 1000)
-        if days > 0:
+        use_incremental = since_ms is not None and int(since_ms) > 0
+        if use_incremental:
+            cutoff_ms = int(since_ms)
+            active_rows = conn.execute(
+                """
+                SELECT _chatId, MAX(_createdTime) AS last_ts, COUNT(*) AS msg_cnt
+                FROM _message
+                WHERE _chatId IS NOT NULL AND _chatId != '' AND _createdTime > ?
+                GROUP BY _chatId
+                ORDER BY last_ts DESC
+                """,
+                (cutoff_ms,),
+            ).fetchall()
+        elif days > 0:
             cutoff_ms = now_ms - days * 86400 * 1000
             active_rows = conn.execute(
                 """
@@ -794,7 +810,18 @@ class BuiltinLineReader:
             chats_synced += 1
             synced_chat_ids.append(c_id)
 
-            if cutoff_ms > 0:
+            if use_incremental:
+                # Incremental sync fetches every new message strictly after since_ms without a row cap
+                msg_rows = conn.execute(
+                    """
+                    SELECT _id, _from, _createdTime, _text, _contentType, _contentMetadata, _contentInfo
+                    FROM _message
+                    WHERE _chatId = ? AND _createdTime > ?
+                    ORDER BY _createdTime DESC
+                    """,
+                    (c_id, cutoff_ms),
+                ).fetchall()
+            elif cutoff_ms > 0:
                 msg_limit = 2000 if (chat_name_filter and chat_name_filter.strip()) else 300
                 msg_rows = conn.execute(
                     """
@@ -832,6 +859,8 @@ class BuiltinLineReader:
                     sender_name = contact_names.get(s_mid, f"成員 ({s_mid[:6]})")
 
                 ts_ms = int(created_ms or now_ms)
+                if ts_ms > max_msg_ts_ms:
+                    max_msg_ts_ms = ts_ms
                 kind = int(ctype_int or 0)
 
                 meta_obj: dict = {}
@@ -1007,16 +1036,18 @@ class BuiltinLineReader:
                 except (OSError, ValueError, sqlite3.Error):
                     continue
 
-            if days > 0 and chats_synced >= 35 and not (chat_name_filter and chat_name_filter.strip()):
+            if not use_incremental and days > 0 and chats_synced >= 35 and not (chat_name_filter and chat_name_filter.strip()):
                 break
 
-        # 4. Automatically correlate and recover all orphan media from LINE Cache into chat folders without manual clicks
-        try:
-            recovered_count = archiver.auto_link_cached_media_to_chats(cache_root)
-            media_archived += recovered_count
-        except (OSError, ValueError, sqlite3.Error):
-            pass
+        # 4. Automatically correlate and recover orphan media from LINE Cache into chat folders
+        if not use_incremental or messages_synced > 0:
+            try:
+                recovered_count = archiver.auto_link_cached_media_to_chats(cache_root)
+                media_archived += recovered_count
+            except (OSError, ValueError, sqlite3.Error):
+                pass
 
+        self._last_max_msg_ts_ms = max_msg_ts_ms
         return chats_synced, messages_synced, media_archived
 
     def run_native_sync(
@@ -1025,15 +1056,34 @@ class BuiltinLineReader:
         chat_name: str | None = None,
         days: int = 0,
         analyzer=None,
+        since_ms: int | None = None,
+        incremental: bool = False,
     ) -> dict:
         """Perform an all-in-one built-in sync of Windows LINE databases and media cache."""
+        import datetime
+
         # Clean up any legacy placeholder gibberish chat from earlier versions
         archiver.db.delete_chat("c_line_edb_sync")
+
+        settings = archiver.db.get_settings() if hasattr(archiver, "db") and archiver.db else {}
+        prev_watermark = int(settings.get("last_sync_timestamp_ms") or 0)
+        db_latest_ms = (
+            archiver.db.get_latest_message_timestamp_ms(only_line_synced=True)
+            if hasattr(archiver, "db") and archiver.db
+            else 0
+        )
+        effective_since_ms = int(since_ms) if since_ms is not None else 0
+        if incremental and effective_since_ms <= 0:
+            effective_since_ms = max(prev_watermark, db_latest_ms)
+        is_incremental_run = effective_since_ms > 0
 
         if not self.root.exists():
             return {
                 "status": "ok",
                 "engine": "builtin-native-reader",
+                "incremental": is_incremental_run,
+                "since_ms": effective_since_ms,
+                "last_sync_timestamp_ms": prev_watermark,
                 "chats_synced": 0,
                 "messages_synced": 0,
                 "media_archived": 0,
@@ -1046,6 +1096,7 @@ class BuiltinLineReader:
         chats_synced = 0
         messages_synced = 0
         media_archived = 0
+        max_synced_ts_ms = max(prev_watermark, db_latest_ms)
         synced_chat_ids: list[str] = []
         decrypted_real_db = False
 
@@ -1069,10 +1120,12 @@ class BuiltinLineReader:
                         chat_name_filter=chat_name,
                         days=days,
                         synced_chat_ids=synced_chat_ids,
+                        since_ms=effective_since_ms if is_incremental_run else None,
                     )
                     chats_synced += c_cnt
                     messages_synced += m_cnt
                     media_archived += med_cnt
+                    max_synced_ts_ms = max(max_synced_ts_ms, getattr(self, "_last_max_msg_ts_ms", 0))
                     decrypted_real_db = True
                     break
                 except sqlite3.Error:
@@ -1098,10 +1151,12 @@ class BuiltinLineReader:
                     chat_name_filter=chat_name,
                     days=days,
                     synced_chat_ids=synced_chat_ids,
+                    since_ms=effective_since_ms if is_incremental_run else None,
                 )
                 chats_synced += c_cnt
                 messages_synced += m_cnt
                 media_archived += med_cnt
+                max_synced_ts_ms = max(max_synced_ts_ms, getattr(self, "_last_max_msg_ts_ms", 0))
                 decrypted_real_db = True
                 break
             except (OSError, ValueError, sqlite3.Error):
@@ -1139,84 +1194,85 @@ class BuiltinLineReader:
                     )
                     messages_synced += 1
 
-        # 3. Scan and deobfuscate standalone media cache files (including XOR-encoded cache items)
+        # 3. Scan and deobfuscate standalone media cache files (skip during no-op incremental runs)
         cache_chat_id = "c_local_line_scan"
         cache_chat_title = "本機 LINE 快取防過期媒體庫"
         files_inspected = 0
 
-        try:
-            for candidate in self.root.rglob("*"):
-                if not candidate.is_file():
-                    continue
-                suffix = candidate.suffix.lower()
-                if suffix in (".edb", ".edb-wal", ".edb-shm", ".db", ".sqlite", ".ini", ".log", ".dll", ".exe"):
-                    continue
-                files_inspected += 1
-                if files_inspected > 500:
-                    break
-
-                try:
-                    size = candidate.stat().st_size
-                    if size < 32 or size > 50 * 1024 * 1024:
+        if not (is_incremental_run and decrypted_real_db and messages_synced == 0):
+            try:
+                for candidate in self.root.rglob("*"):
+                    if not candidate.is_file():
                         continue
-                    raw = candidate.read_bytes()
-                    restored = try_deobfuscate_xor_media(raw)
-                    info = sniff_media_format(restored, fallback_filename=candidate.name)
-                    if info["format"] == "bin":
+                    suffix = candidate.suffix.lower()
+                    if suffix in (".edb", ".edb-wal", ".edb-shm", ".db", ".sqlite", ".ini", ".log", ".dll", ".exe"):
                         continue
+                    files_inspected += 1
+                    if files_inspected > 500:
+                        break
 
-                    if cache_chat_id not in synced_chat_ids:
-                        archiver.db.upsert_chat(
+                    try:
+                        size = candidate.stat().st_size
+                        if size < 32 or size > 50 * 1024 * 1024:
+                            continue
+                        raw = candidate.read_bytes()
+                        restored = try_deobfuscate_xor_media(raw)
+                        info = sniff_media_format(restored, fallback_filename=candidate.name)
+                        if info["format"] == "bin":
+                            continue
+
+                        if cache_chat_id not in synced_chat_ids:
+                            archiver.db.upsert_chat(
+                                chat_id=cache_chat_id,
+                                chat_name=cache_chat_title,
+                                chat_type="group",
+                                monitored=True,
+                                notes=f"自動掃描與解密還原自 {self.root}",
+                            )
+                            chats_synced += 1
+                            synced_chat_ids.append(cache_chat_id)
+
+                        sha10 = info["sha256"][:10]
+                        msg_id = f"scan_{sha10}"
+                        mtime_ms = int(candidate.stat().st_mtime * 1000)
+                        ext = info["ext"]
+                        safe_name = candidate.name if candidate.name.endswith(ext) else f"{candidate.stem}{ext}"
+
+                        chat_folder = archiver.media_dir / cache_chat_id
+                        chat_folder.mkdir(parents=True, exist_ok=True)
+                        dest_file = chat_folder / f"{msg_id}{ext}"
+                        dest_file.write_bytes(restored)
+
+                        archiver.db.upsert_message(
+                            message_id=msg_id,
                             chat_id=cache_chat_id,
-                            chat_name=cache_chat_title,
-                            chat_type="group",
-                            monitored=True,
-                            notes=f"自動掃描與解密還原自 {self.root}",
+                            sender_id="local_line",
+                            sender_name="LINE 本機快取",
+                            timestamp_ms=mtime_ms,
+                            content_type=info["media_type"],
+                            text_content=f"自本機 LINE 快取永久歸檔：{safe_name}",
+                            media_status="archived",
+                            file_name=safe_name,
                         )
-                        chats_synced += 1
-                        synced_chat_ids.append(cache_chat_id)
-
-                    sha10 = info["sha256"][:10]
-                    msg_id = f"scan_{sha10}"
-                    mtime_ms = int(candidate.stat().st_mtime * 1000)
-                    ext = info["ext"]
-                    safe_name = candidate.name if candidate.name.endswith(ext) else f"{candidate.stem}{ext}"
-
-                    chat_folder = archiver.media_dir / cache_chat_id
-                    chat_folder.mkdir(parents=True, exist_ok=True)
-                    dest_file = chat_folder / f"{msg_id}{ext}"
-                    dest_file.write_bytes(restored)
-
-                    archiver.db.upsert_message(
-                        message_id=msg_id,
-                        chat_id=cache_chat_id,
-                        sender_id="local_line",
-                        sender_name="LINE 本機快取",
-                        timestamp_ms=mtime_ms,
-                        content_type=info["media_type"],
-                        text_content=f"自本機 LINE 快取永久歸檔：{safe_name}",
-                        media_status="archived",
-                        file_name=safe_name,
-                    )
-                    archiver.db.register_media(
-                        media_id=f"m_{msg_id}",
-                        message_id=msg_id,
-                        chat_id=cache_chat_id,
-                        media_type=info["media_type"],
-                        file_name=safe_name,
-                        mime_type=info["mime_type"],
-                        format_name=info["format"],
-                        size_bytes=info["size_bytes"],
-                        sha256=info["sha256"],
-                        vault_rel_path=f"media/{cache_chat_id}/{dest_file.name}",
-                        source_role="original",
-                    )
-                    messages_synced += 1
-                    media_archived += 1
-                except OSError:
-                    continue
-        except OSError:
-            pass
+                        archiver.db.register_media(
+                            media_id=f"m_{msg_id}",
+                            message_id=msg_id,
+                            chat_id=cache_chat_id,
+                            media_type=info["media_type"],
+                            file_name=safe_name,
+                            mime_type=info["mime_type"],
+                            format_name=info["format"],
+                            size_bytes=info["size_bytes"],
+                            sha256=info["sha256"],
+                            vault_rel_path=f"media/{cache_chat_id}/{dest_file.name}",
+                            source_role="original",
+                        )
+                        messages_synced += 1
+                        media_archived += 1
+                    except OSError:
+                        continue
+            except OSError:
+                pass
 
         if analyzer:
             for cid in synced_chat_ids[:15]:
@@ -1225,9 +1281,19 @@ class BuiltinLineReader:
                 except (ValueError, sqlite3.Error):
                     continue
 
+        if decrypted_real_db and hasattr(archiver, "db") and archiver.db:
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            archiver.db.update_settings({
+                "last_sync_timestamp_ms": max_synced_ts_ms,
+                "last_sync_at": now_iso,
+            })
+
         return {
             "status": "ok",
             "engine": "builtin-native-reader",
+            "incremental": is_incremental_run,
+            "since_ms": effective_since_ms,
+            "last_sync_timestamp_ms": max_synced_ts_ms,
             "decrypted_real_db": decrypted_real_db,
             "scanned_dir": str(self.root),
             "edb_databases_found": edb_names,

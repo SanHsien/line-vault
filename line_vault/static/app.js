@@ -198,6 +198,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const inputTargetChatName = document.getElementById("inputTargetChatName");
   const btnModalSyncMcp = document.getElementById("btnModalSyncMcp");
   const btnModalScanLine = document.getElementById("btnModalScanLine");
+  const toggleAutoSyncOnStartup = document.getElementById("toggleAutoSyncOnStartup");
   const toggleAutoUpdate = document.getElementById("toggleAutoUpdate");
   const inputAutoUpdateInterval = document.getElementById("inputAutoUpdateInterval");
 
@@ -399,10 +400,12 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // API Calls
+  let startupSyncHandled = false;
+
   async function fetchStatus() {
     try {
       const res = await fetch("/api/status");
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const data = await res.json();
       const stats = data.stats || {};
       hasGeminiApiKey = Boolean(data.has_gemini_api_key);
@@ -413,8 +416,44 @@ document.addEventListener("DOMContentLoaded", () => {
       if (mainVersionBadge && data.version) {
         mainVersionBadge.textContent = `v${data.version}`;
       }
+      return data;
     } catch (err) {
       console.error("fetchStatus error", err);
+      return null;
+    }
+  }
+
+  async function pollStartupSyncStatus(attempt = 0) {
+    if (startupSyncHandled || attempt > 60) return;
+    const data = await fetchStatus();
+    if (!data || !data.startup_sync) return;
+    const ss = data.startup_sync;
+    if (ss.state === "running") {
+      if (globalSyncBanner) globalSyncBanner.style.setProperty("display", "flex", "important");
+      if (globalSyncBannerText) {
+        globalSyncBannerText.textContent = currentLang === "en"
+          ? "Auto-syncing new LINE messages since last sync..."
+          : "開啟自動增量同步中（僅同步上次之後的新增 LINE 訊息）...";
+      }
+      setTimeout(() => pollStartupSyncStatus(attempt + 1), 1500);
+      return;
+    }
+    startupSyncHandled = true;
+    if (globalSyncBanner) globalSyncBanner.style.setProperty("display", "none", "important");
+    if (ss.state === "done" && (ss.messages_synced > 0 || ss.media_archived > 0)) {
+      showToast(
+        currentLang === "en"
+          ? `Startup sync done: +${ss.messages_synced || 0} messages, +${ss.media_archived || 0} media`
+          : `開啟自動同步完成：新增 ${ss.messages_synced || 0} 則訊息、歸檔 ${ss.media_archived || 0} 件媒體`,
+        "🚀"
+      );
+      await fetchChats();
+      if (currentChatId) {
+        loadCenterContent();
+        loadChatInsight(currentChatId);
+      } else if (chatsCache.length > 0) {
+        selectChat(chatsCache[0]);
+      }
     }
   }
 
@@ -1699,6 +1738,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (chkAutoImages) chkAutoImages.checked = !!cfg.auto_download_images;
         if (chkAutoVideos) chkAutoVideos.checked = !!cfg.auto_download_videos;
         if (chkAutoFiles) chkAutoFiles.checked = !!cfg.auto_download_files;
+        if (toggleAutoSyncOnStartup) toggleAutoSyncOnStartup.checked = cfg.auto_sync_on_startup !== false;
         if (toggleAutoUpdate) toggleAutoUpdate.checked = !!cfg.auto_update_enabled;
         if (inputAutoUpdateInterval) inputAutoUpdateInterval.value = cfg.auto_update_interval_minutes || 5;
 
@@ -2234,6 +2274,17 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }, ms);
     }
+  }
+
+  if (toggleAutoSyncOnStartup) {
+    toggleAutoSyncOnStartup.addEventListener("change", (e) => {
+      const isChecked = e.target.checked;
+      saveSettings({ auto_sync_on_startup: isChecked });
+      showToast(
+        isChecked ? "已啟用開啟程式時自動增量同步新訊息" : "已關閉開啟程式時自動同步",
+        isChecked ? "🚀" : "⏸️"
+      );
+    });
   }
 
   if (toggleAutoUpdate) {
@@ -2844,6 +2895,7 @@ document.addEventListener("DOMContentLoaded", () => {
         selectChat(chatsCache[0]);
       }
     });
+    pollStartupSyncStatus(0);
   });
 // Heartbeat & graceful window shutdown
   function sendHeartbeat() {
