@@ -29,7 +29,14 @@ from line_vault import (
 )
 from line_vault.analyzer import ChatAnalyzer
 from line_vault.archiver import MediaArchiver
+from line_vault.cloud_mirror import preview_cloud_mirror, sync_cloud_mirror
 from line_vault.db import VaultDB
+from line_vault.gemini_extractor import build_extraction_preview, extract_media_fields
+from line_vault.transcriber import (
+    ensure_whisper_model,
+    get_whisper_status,
+    transcribe_voice_media,
+)
 
 # ---------------------------------------------------------------------------
 # Self-update download guard (CodeQL py/full-ssrf)
@@ -393,6 +400,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         # 2. API Endpoints
         if path == "/api/status":
             stats = self.db.get_dashboard_stats()
+            pub_settings = self.db.get_public_settings()
             local_appdata = os.environ.get("LOCALAPPDATA", "")
             line_path = Path(local_appdata) / "LINE" if local_appdata else None
             line_detected = bool(line_path and line_path.exists())
@@ -411,10 +419,33 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 "line_path": str(line_path) if line_detected else "",
                 "fts5_enabled": self.db.has_fts5,
                 "platform": platform.platform(),
+                "has_gemini_api_key": bool(pub_settings.get("has_gemini_api_key")),
+                "cloud_mirror_enabled": bool(pub_settings.get("cloud_mirror_enabled")),
+                "llm_mode": str(pub_settings.get("llm_mode") or "local_rules"),
+                "llm_endpoint_is_local": bool(pub_settings.get("llm_endpoint_is_local", True)),
             })
 
         if path == "/api/settings":
-            return self._send_json(self.db.get_settings())
+            return self._send_json(self.db.get_public_settings())
+
+        if path == "/api/whisper/status":
+            pub_settings = self.db.get_public_settings()
+            selected_model = str(pub_settings.get("whisper_model_name") or "base")
+            return self._send_json(get_whisper_status(self.server_vault_dir, selected_model=selected_model))
+
+        if path.startswith("/api/media/transcript/"):
+            media_id = urllib.parse.unquote(path[len("/api/media/transcript/"):])
+            transcript = self.db.get_audio_transcript(media_id)
+            if not transcript:
+                return self._send_error("Transcript not found", status=404)
+            return self._send_json(transcript)
+
+        if path.startswith("/api/media/extraction/"):
+            media_id = urllib.parse.unquote(path[len("/api/media/extraction/"):])
+            extraction = self.db.get_media_extraction(media_id)
+            if not extraction:
+                return self._send_error("Extraction not found", status=404)
+            return self._send_json(extraction)
 
         if path == "/api/about":
             return self._send_json({
@@ -607,8 +638,128 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         # POST /api/settings
         if path == "/api/settings":
             body = self._read_json_body()
-            updated = self.db.update_settings(body)
-            return self._send_json(updated)
+            self.db.update_settings(body)
+            return self._send_json(self.db.get_public_settings())
+
+        # POST /api/cloud-mirror/preview
+        if path == "/api/cloud-mirror/preview":
+            body = self._read_json_body()
+            chat_id = str(body.get("chat_id") or "").strip() or None
+            try:
+                preview = preview_cloud_mirror(self.db, chat_id=chat_id)
+                return self._send_json(preview)
+            except ValueError as ve:
+                return self._send_error(str(ve), status=404)
+
+        # POST /api/cloud-mirror/sync
+        if path == "/api/cloud-mirror/sync":
+            body = self._read_json_body()
+            chat_id = str(body.get("chat_id") or "").strip() or None
+            try:
+                res = sync_cloud_mirror(self.db, chat_id=chat_id)
+                return self._send_json(res)
+            except PermissionError as pe:
+                return self._send_error(str(pe), status=403)
+            except ValueError as ve:
+                return self._send_error(str(ve), status=400)
+            except ConnectionError as ce:
+                return self._send_error(str(ce), status=502)
+
+        # POST /api/whisper/download-model
+        if path == "/api/whisper/download-model":
+            body = self._read_json_body()
+            model_name = str(body.get("model_name") or self.db.get_settings().get("whisper_model_name") or "base").strip()
+            try:
+                dest = ensure_whisper_model(self.server_vault_dir, model_name=model_name)
+                return self._send_json({
+                    "success": True,
+                    "model_name": model_name,
+                    "model_path": str(dest),
+                    "whisper_status": get_whisper_status(self.server_vault_dir, selected_model=model_name),
+                })
+            except ValueError as ve:
+                return self._send_error(str(ve), status=400)
+            except ConnectionError as ce:
+                return self._send_error(str(ce), status=502)
+
+        # POST /api/whisper/transcribe/<media_id>
+        whisper_match = re.match(r"^/api/whisper/transcribe/([^/]+)$", path)
+        if whisper_match:
+            media_id = urllib.parse.unquote(whisper_match.group(1))
+            body = self._read_json_body()
+            force = bool(body.get("force", False))
+            try:
+                result = transcribe_voice_media(
+                    self.db,
+                    self.server_vault_dir,
+                    media_id,
+                    force=force,
+                )
+                return self._send_json(result)
+            except LookupError as le:
+                return self._send_error(str(le), status=404)
+            except PermissionError as pe:
+                return self._send_error(str(pe), status=403)
+            except FileNotFoundError as fnf:
+                return self._send_error(str(fnf), status=404)
+            except ValueError as ve:
+                return self._send_error(str(ve), status=400)
+            except ConnectionError as ce:
+                return self._send_error(str(ce), status=502)
+            except RuntimeError as re_err:
+                return self._send_error(str(re_err), status=500)
+
+        # POST /api/media/<media_id>/extract-preview
+        ext_prev_match = re.match(r"^/api/media/([^/]+)/extract-preview$", path)
+        if ext_prev_match:
+            media_id = urllib.parse.unquote(ext_prev_match.group(1))
+            body = self._read_json_body()
+            user_note = str(body.get("user_note") or "")
+            try:
+                preview = build_extraction_preview(
+                    self.db,
+                    self.server_vault_dir,
+                    media_id,
+                    user_note=user_note,
+                )
+                return self._send_json(preview)
+            except PermissionError as pe:
+                return self._send_error(str(pe), status=403)
+            except LookupError as le:
+                return self._send_error(str(le), status=404)
+            except FileNotFoundError as fnf:
+                return self._send_error(str(fnf), status=404)
+            except ValueError as ve:
+                return self._send_error(str(ve), status=400)
+
+        # POST /api/media/<media_id>/extract-fields
+        ext_fields_match = re.match(r"^/api/media/([^/]+)/extract-fields$", path)
+        if ext_fields_match:
+            media_id = urllib.parse.unquote(ext_fields_match.group(1))
+            body = self._read_json_body()
+            confirmed = bool(body.get("confirmed", False))
+            user_note = str(body.get("user_note") or "")
+            lang = str(body.get("lang") or "zh-TW")
+            try:
+                result = extract_media_fields(
+                    self.db,
+                    self.server_vault_dir,
+                    media_id,
+                    confirmed=confirmed,
+                    user_note=user_note,
+                    lang=lang,
+                )
+                return self._send_json(result)
+            except PermissionError as pe:
+                return self._send_error(str(pe), status=403)
+            except LookupError as le:
+                return self._send_error(str(le), status=404)
+            except FileNotFoundError as fnf:
+                return self._send_error(str(fnf), status=404)
+            except ValueError as ve:
+                return self._send_error(str(ve), status=400)
+            except ConnectionError as ce:
+                return self._send_error(str(ce), status=502)
 
         # POST /api/settings/migrate-layout
         if path == "/api/settings/migrate-layout":
@@ -744,8 +895,13 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             try:
                 insight = self.analyzer.analyze_chat(chat_id, lang=lang)
                 return self._send_json(insight)
+            except PermissionError as pe:
+                return self._send_error(str(pe), status=403)
+            except ConnectionError as ce:
+                return self._send_error(str(ce), status=502)
             except ValueError as ve:
-                return self._send_error(str(ve), status=404)
+                status_code = 404 if str(ve).startswith("Chat not found:") else 400
+                return self._send_error(str(ve), status=status_code)
             except EXPECTED_ANALYSIS_ERRORS as exc:
                 return self._send_error(str(exc), status=500)
 
@@ -760,7 +916,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 try:
                     res = self.analyzer.analyze_chat(c["chat_id"], lang=lang)
                     results.append(res)
-                except EXPECTED_ANALYSIS_ERRORS as exc:
+                except (PermissionError, ConnectionError, *EXPECTED_ANALYSIS_ERRORS) as exc:
                     errors.append({"chat_id": c["chat_id"], "error": str(exc)})
             return self._send_json({"analyzed_count": len(results), "insights": results, "errors": errors})
 

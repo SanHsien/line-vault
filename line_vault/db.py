@@ -8,6 +8,11 @@ import threading
 import unicodedata
 from pathlib import Path
 
+from line_vault.redactor import is_local_loopback_endpoint
+
+SECRET_SETTING_KEYS = ("cloud_mirror_token", "gemini_api_key", "llm_api_key")
+MASKED_SECRET_PLACEHOLDER = "********"
+
 
 def _get_default_db_path() -> Path:
     """Return default vault db path: <app_dir>/line-vault/vault.db."""
@@ -139,7 +144,39 @@ class VaultDB:
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_insights_chat ON insights(chat_id, insight_id DESC);")
 
-            # 5. FTS5 Virtual Table
+            # 5. Offline Whisper Audio Transcripts table
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audio_transcripts (
+                    media_id TEXT PRIMARY KEY,
+                    message_id TEXT DEFAULT '',
+                    chat_id TEXT DEFAULT '',
+                    model_name TEXT NOT NULL,
+                    language TEXT DEFAULT 'zh',
+                    transcript_text TEXT NOT NULL,
+                    segments_json TEXT DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+            # 6. Gemini Vision & Function Calling Extractions table
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS media_extractions (
+                    media_id TEXT PRIMARY KEY,
+                    message_id TEXT DEFAULT '',
+                    chat_id TEXT DEFAULT '',
+                    doc_type TEXT DEFAULT 'other',
+                    extracted_json TEXT NOT NULL,
+                    redaction_json TEXT DEFAULT '{}',
+                    model_used TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+            # 7. FTS5 Virtual Table
             try:
                 cur.execute(
                     """
@@ -175,6 +212,9 @@ class VaultDB:
         """Retrieve settings from settings.json, merging with default settings."""
         default_storage = str((self.db_path.parent / "media").resolve())
         valid_layouts = ("flat", "year_month", "media_type", "year_month_and_type")
+        valid_cloud_modes = ("webhook", "google_sheets", "google_drive")
+        valid_llm_modes = ("local_rules", "custom_endpoint")
+        valid_whisper_models = ("tiny", "base", "small")
         defaults = {
             "auto_download_stickers": True,
             "auto_download_images": True,
@@ -185,6 +225,20 @@ class VaultDB:
             "media_subfolder_mode": "flat",
             "auto_update_enabled": True,
             "auto_update_interval_minutes": 5,
+            "cloud_mirror_enabled": False,
+            "cloud_mirror_mode": "webhook",
+            "cloud_mirror_endpoint": "",
+            "cloud_mirror_sheet_range": "LINE_Vault!A1",
+            "cloud_mirror_token": "",
+            "cloud_mirror_last_synced_at": "",
+            "gemini_api_key": "",
+            "gemini_model": "gemini-2.5-flash",
+            "llm_mode": "local_rules",
+            "llm_endpoint_url": "http://127.0.0.1:11434/v1",
+            "llm_model": "",
+            "llm_api_key": "",
+            "llm_egress_confirmed": False,
+            "whisper_model_name": "base",
         }
         with self._lock:
             if not self._settings_path.is_file():
@@ -211,7 +265,25 @@ class VaultDB:
                 merged["media_storage_dir"] = default_storage
             if merged.get("media_subfolder_mode") not in valid_layouts:
                 merged["media_subfolder_mode"] = "flat"
+            if merged.get("cloud_mirror_mode") not in valid_cloud_modes:
+                merged["cloud_mirror_mode"] = "webhook"
+            if merged.get("llm_mode") not in valid_llm_modes:
+                merged["llm_mode"] = "local_rules"
+            if merged.get("whisper_model_name") not in valid_whisper_models:
+                merged["whisper_model_name"] = "base"
             return merged
+
+    def get_public_settings(self) -> dict:
+        """Return settings with secret keys redacted and boolean presence indicators added."""
+        raw = self.get_settings()
+        pub = dict(raw)
+        for skey in SECRET_SETTING_KEYS:
+            has_val = bool(str(raw.get(skey) or "").strip())
+            pub[f"has_{skey}"] = has_val
+            pub[skey] = ""
+        endpoint_url = str(raw.get("llm_endpoint_url") or "").strip()
+        pub["llm_endpoint_is_local"] = is_local_loopback_endpoint(endpoint_url) if endpoint_url else True
+        return pub
 
     def update_settings(self, new_settings: dict) -> dict:
         """Update settings and persist to settings.json."""
@@ -219,25 +291,60 @@ class VaultDB:
             return self.get_settings()
         with self._lock:
             current = self.get_settings()
+            old_llm_endpoint = str(current.get("llm_endpoint_url") or "").strip()
+            for skey in SECRET_SETTING_KEYS:
+                if new_settings.get(f"clear_{skey}") is True:
+                    current[skey] = ""
             for k, v in new_settings.items():
-                if k in current:
-                    if isinstance(current[k], bool):
-                        current[k] = bool(v)
-                    elif isinstance(current[k], int):
-                        try:
-                            current[k] = int(v)
-                        except (ValueError, TypeError):
-                            continue
-                    elif isinstance(current[k], str):
-                        val_str = str(v)
-                        if k == "media_subfolder_mode" and val_str not in (
-                            "flat",
-                            "year_month",
-                            "media_type",
-                            "year_month_and_type",
-                        ):
-                            continue
-                        current[k] = val_str
+                if k not in current:
+                    continue
+                if k in SECRET_SETTING_KEYS:
+                    if new_settings.get(f"clear_{k}") is True:
+                        current[k] = ""
+                        continue
+                    val_sec = str(v or "").strip()
+                    if val_sec and val_sec != MASKED_SECRET_PLACEHOLDER:
+                        current[k] = val_sec
+                    continue
+                if isinstance(current[k], bool):
+                    current[k] = bool(v)
+                elif isinstance(current[k], int):
+                    try:
+                        current[k] = int(v)
+                    except (ValueError, TypeError):
+                        continue
+                elif isinstance(current[k], str):
+                    val_str = str(v)
+                    if k == "media_subfolder_mode" and val_str not in (
+                        "flat",
+                        "year_month",
+                        "media_type",
+                        "year_month_and_type",
+                    ):
+                        continue
+                    if k == "cloud_mirror_mode" and val_str not in (
+                        "webhook",
+                        "google_sheets",
+                        "google_drive",
+                    ):
+                        continue
+                    if k == "llm_mode" and val_str not in ("local_rules", "custom_endpoint"):
+                        continue
+                    if k == "whisper_model_name" and val_str not in ("tiny", "base", "small"):
+                        continue
+                    current[k] = val_str.strip() if k != "media_storage_dir" else val_str
+
+            # Changing the custom LLM endpoint to a different non-loopback host resets egress confirmation
+            # unless the caller explicitly confirmed the new endpoint in the same payload.
+            new_llm_endpoint = str(current.get("llm_endpoint_url") or "").strip()
+            if (
+                new_llm_endpoint != old_llm_endpoint
+                and new_llm_endpoint
+                and not is_local_loopback_endpoint(new_llm_endpoint)
+                and "llm_egress_confirmed" not in new_settings
+            ):
+                current["llm_egress_confirmed"] = False
+
             try:
                 self._settings_path.write_text(
                     json.dumps(current, ensure_ascii=False, indent=2),
@@ -355,6 +462,8 @@ class VaultDB:
                     cur.execute("DELETE FROM messages_fts WHERE chat_id = ?;", (chat_id,))
                 except sqlite3.Error:
                     pass
+            cur.execute("DELETE FROM audio_transcripts WHERE chat_id = ?;", (chat_id,))
+            cur.execute("DELETE FROM media_extractions WHERE chat_id = ?;", (chat_id,))
             cur.execute("DELETE FROM media_files WHERE chat_id = ?;", (chat_id,))
             cur.execute("DELETE FROM messages WHERE chat_id = ?;", (chat_id,))
             cur.execute("DELETE FROM insights WHERE chat_id = ?;", (chat_id,))
@@ -838,7 +947,9 @@ class VaultDB:
                     COALESCE(mf.format_name, mf_stk.format_name) AS format_name,
                     COALESCE(mf.size_bytes, mf_stk.size_bytes) AS media_size_bytes,
                     COALESCE(mf.sha256, mf_stk.sha256) AS media_sha256,
-                    COALESCE(mf.source_role, mf_stk.source_role) AS source_role
+                    COALESCE(mf.source_role, mf_stk.source_role) AS source_role,
+                    at.transcript_text AS transcript_text,
+                    me.extracted_json AS extracted_json
                 FROM messages m
                 LEFT JOIN chats c ON m.chat_id = c.chat_id
                 LEFT JOIN media_files mf ON m.message_id = mf.message_id
@@ -852,6 +963,10 @@ class VaultDB:
                        WHERE s.source_role = 'sticker' AND s.file_name = m.file_name
                        LIMIT 1
                    )
+                LEFT JOIN audio_transcripts at
+                    ON COALESCE(mf.media_id, mf_stk.media_id) = at.media_id
+                LEFT JOIN media_extractions me
+                    ON COALESCE(mf.media_id, mf_stk.media_id) = me.media_id
                 WHERE {where_sql}
                 ORDER BY m.timestamp_ms ASC
                 {limit_clause};
@@ -869,6 +984,14 @@ class VaultDB:
                     d["raw_metadata"] = json.loads(d.get("raw_metadata") or "{}")
                 except (json.JSONDecodeError, TypeError):
                     d["raw_metadata"] = {}
+                raw_ext = d.pop("extracted_json", None)
+                if raw_ext:
+                    try:
+                        d["extracted_fields"] = json.loads(raw_ext)
+                    except (json.JSONDecodeError, TypeError):
+                        d["extracted_fields"] = None
+                else:
+                    d["extracted_fields"] = None
                 results.append(d)
             return results
 
@@ -887,10 +1010,14 @@ class VaultDB:
                     mf.*,
                     c.chat_name,
                     m.sender_name,
-                    m.timestamp_ms
+                    m.timestamp_ms,
+                    at.transcript_text,
+                    me.extracted_json
                 FROM media_files mf
                 LEFT JOIN chats c ON mf.chat_id = c.chat_id
                 LEFT JOIN messages m ON mf.message_id = m.message_id
+                LEFT JOIN audio_transcripts at ON mf.media_id = at.media_id
+                LEFT JOIN media_extractions me ON mf.media_id = me.media_id
                 WHERE 1=1
             """
             params: list = []
@@ -911,7 +1038,19 @@ class VaultDB:
                 params.append(limit)
 
             cur.execute(sql, params)
-            return [dict(r) for r in cur.fetchall()]
+            items = []
+            for r in cur.fetchall():
+                d = dict(r)
+                raw_ext = d.pop("extracted_json", None)
+                if raw_ext:
+                    try:
+                        d["extracted_fields"] = json.loads(raw_ext)
+                    except (json.JSONDecodeError, TypeError):
+                        d["extracted_fields"] = None
+                else:
+                    d["extracted_fields"] = None
+                items.append(d)
+            return items
 
     def get_media(self, media_id: str) -> dict | None:
         """Get single media record by media_id."""
@@ -920,6 +1059,124 @@ class VaultDB:
             cur.execute("SELECT * FROM media_files WHERE media_id = ?;", (media_id,))
             row = cur.fetchone()
             return dict(row) if row else None
+
+    def save_audio_transcript(
+        self,
+        media_id: str,
+        model_name: str,
+        transcript_text: str,
+        segments: list[dict] | None = None,
+        language: str = "zh",
+        message_id: str = "",
+        chat_id: str = "",
+    ) -> dict:
+        """Persist offline Whisper speech-to-text transcript for an audio media record."""
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        seg_json = json.dumps(segments or [], ensure_ascii=False)
+        with self._lock, self._conn:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO audio_transcripts (
+                    media_id, message_id, chat_id, model_name, language,
+                    transcript_text, segments_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(media_id) DO UPDATE SET
+                    model_name = excluded.model_name,
+                    language = excluded.language,
+                    transcript_text = excluded.transcript_text,
+                    segments_json = excluded.segments_json,
+                    created_at = excluded.created_at;
+                """,
+                (media_id, message_id, chat_id, model_name, language, transcript_text, seg_json, now_iso),
+            )
+        return {
+            "media_id": media_id,
+            "message_id": message_id,
+            "chat_id": chat_id,
+            "model_name": model_name,
+            "language": language,
+            "transcript_text": transcript_text,
+            "segments": segments or [],
+            "created_at": now_iso,
+        }
+
+    def get_audio_transcript(self, media_id: str) -> dict | None:
+        """Retrieve cached transcript for ``media_id`` if present."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM audio_transcripts WHERE media_id = ?;", (media_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            raw_seg = d.pop("segments_json", "[]")
+            try:
+                d["segments"] = json.loads(raw_seg or "[]")
+            except (json.JSONDecodeError, TypeError):
+                d["segments"] = []
+            return d
+
+    def save_media_extraction(
+        self,
+        media_id: str,
+        doc_type: str,
+        extracted_fields: dict,
+        redaction_summary: dict | None = None,
+        model_used: str = "",
+        message_id: str = "",
+        chat_id: str = "",
+    ) -> dict:
+        """Persist Gemini Function Calling extracted receipt/contract fields."""
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        ext_json = json.dumps(extracted_fields or {}, ensure_ascii=False)
+        red_json = json.dumps(redaction_summary or {}, ensure_ascii=False)
+        with self._lock, self._conn:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO media_extractions (
+                    media_id, message_id, chat_id, doc_type,
+                    extracted_json, redaction_json, model_used, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(media_id) DO UPDATE SET
+                    doc_type = excluded.doc_type,
+                    extracted_json = excluded.extracted_json,
+                    redaction_json = excluded.redaction_json,
+                    model_used = excluded.model_used,
+                    created_at = excluded.created_at;
+                """,
+                (media_id, message_id, chat_id, doc_type, ext_json, red_json, model_used, now_iso),
+            )
+        return {
+            "media_id": media_id,
+            "message_id": message_id,
+            "chat_id": chat_id,
+            "doc_type": doc_type,
+            "extracted_fields": extracted_fields or {},
+            "redaction_summary": redaction_summary or {},
+            "model_used": model_used,
+            "created_at": now_iso,
+        }
+
+    def get_media_extraction(self, media_id: str) -> dict | None:
+        """Retrieve stored Gemini extraction result for ``media_id`` if present."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM media_extractions WHERE media_id = ?;", (media_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["extracted_fields"] = json.loads(d.pop("extracted_json", "{}") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                d["extracted_fields"] = {}
+            try:
+                d["redaction_summary"] = json.loads(d.pop("redaction_json", "{}") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                d["redaction_summary"] = {}
+            return d
 
     def save_insight(
         self,

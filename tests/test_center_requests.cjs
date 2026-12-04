@@ -149,3 +149,13 @@ test("current insight errors render via textContent without HTML interpolation",
   await req;
   assert.match(errorText(), /<img onerror=alert\(1\)>/);
 });
+
+test("endpoint locality check distinguishes loopback from remote hosts", () => {
+  const fnSrc = appFunction("isEndpointLocalhost");
+  const ctx = vm.createContext({ URL });
+  vm.runInContext(fnSrc, ctx);
+  assert.equal(ctx.isEndpointLocalhost("http://127.0.0.1:11434/v1"), true);
+  assert.equal(ctx.isEndpointLocalhost("http://localhost:11434/v1"), true);
+  assert.equal(ctx.isEndpointLocalhost("http://[::1]:11434/v1"), true);
+  assert.equal(ctx.isEndpointLocalhost("https://api.openai.com/v1"), false);
+});

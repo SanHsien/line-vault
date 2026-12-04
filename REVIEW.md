@@ -1,25 +1,25 @@
 # Repository Review (Windows 11 Native)
 
 - **Review Date**: 2026-12-04
-- **Review Baseline**: `v1.5.0`
+- **Review Baseline**: `v1.6.0`
 - **Target Repository**: `SanHsien/line-vault`
 - **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
-- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL、依賴新鮮度與單一最新 Release `v1.5.0` 全數綠燈。
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL、依賴新鮮度與單一最新 Release `v1.6.0` 全數綠燈。
 
 ## 審查結論
 
-`line-vault` 專為 Windows 11 桌面使用者打造，提供對抗 LINE 伺服器暫存過期的本地永久備份、內建 `.edb` 唯讀解密與貼圖／快取自動歸檔、毫秒級全文與中文子字串檢索以及 AI 待辦提取能力。專案採 **100% 純 GUI 桌面架構**，雙擊即可開啟獨立無邊框應用程式視窗，並在預設埠被佔用時自動獨佔退避至空閒埠。
+`line-vault` 專為 Windows 11 桌面使用者打造，提供對抗 LINE 伺服器暫存過期的本地永久備份、內建 `.edb` 唯讀解密與貼圖／快取自動歸檔、毫秒級全文與中文子字串檢索、AI 待辦提取與本機 Whisper 離線語音轉文字，以及選用的機敏脫敏雲端鏡像、Gemini 視覺萃取與自訂 LLM 端點。專案採 **100% 純 GUI 桌面架構**，雙擊即可開啟獨立無邊框應用程式視窗，並在預設埠被佔用時自動獨佔退避至空閒埠。
 
-本輪（2026-12-03 ～ 2026-12-04）完成全庫複審與收尾強化：補齊中央與右側 AI 分析面板非同步過期請求保護與 DOM 安全轉義、修復重複貼圖 `media_id` 共用主鍵造成的缺圖問題（既有金庫開啟即自動對應）、修正儀表板實體媒體容量去重統計、對齊本機與 CI 前端回歸測試，並更新 `cryptography>=51.0.0` 與 `ruff>=0.17.6` 清零 Roadmap 近期維護項目。
+本輪（2026-12-04）依維護者授權解除 100% 本機承諾限制後完成四大擴充與完整防呆審查：建立 `line_vault/redactor.py` 統一遮罩身分證／電話／Email／卡號／銀行帳號／密鑰、`db.py` `get_public_settings()` 遮罩所有 API 金鑰並新增轉寫與萃取快取表、Google Drive／Sheets／HTTPS Webhook 選用鏡像（預設關閉 + SSRF 阻擋）、Gemini Function Calling 兩階段脫敏確認與無金鑰時 UI 隱藏、本機 `pywhispercpp` 離線語音轉繁中字幕（官方 GGML 模型 SHA-256 強驗與繁簡正規化），以及自訂 LLM 端點對非本機主機外送警告與失敗／畸形回應處理，同時升級 `cryptography>=51.0.1` 並記錄執行檔體積對照（`14,892,385` -> `32,285,608` bytes）。
 
 ## 本輪實證與檢查
 
 ```text
-git rev-parse HEAD -> v1.5.0
+git rev-parse HEAD -> v1.6.0
 gh repo set-default --view -> SanHsien/line-vault
 python tools\check_dependency_freshness.py -> All declared dependencies are fresh
 pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 12 docs links OK)
-pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (131 pytest + 8 Node regression tests)
+pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (138 pytest + 9 Node regression tests)
 gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alerts
 ```
 
@@ -43,5 +43,6 @@ gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alert
 | R-10 | P2 | **本機驗收腳本與 CI 對齊**：於 `tools/test_product.ps1` 接入 `node --test tests/test_center_requests.cjs`，確保本機與 CI 同步執行 8 項前端回歸測試。（修復 commit `32617bf`，2026-12-03） |
 | R-11 | P1 | **重複貼圖訊息無法顯示圖案**：`archiver.py` 改依 `message_id` 獨立註冊貼圖 `media_id`（磁碟共用同一份 `.png`），並於 `db.py` `search_messages` 補建 `idx_media_role_file` 索引與 `file_name` fallback 關聯，既有金庫免重同步即全數顯示。（修復 commit `949fb1f`，2026-12-03） |
 | R-12 | P3 | **儀表板媒體總容量去重與依賴底限對齊**：`db.py` `get_dashboard_stats()` 改依 `vault_rel_path` 去重計算 `total_media_bytes`，並更新 `cryptography>=51.0.0`、`ruff>=0.17.6` 維持依賴新鮮度全綠。（修復 commit `7f7929a`，2026-12-04） |
+| R-13 | P2 | **循環匯入、API 金鑰遮罩與底線分隔身分證脫敏修補**：修正 `line_vault/__init__.py` 常數前置避免分析模組循環匯入；`db.get_public_settings()` 全面隱藏設定金鑰並改以 `has_*` 布林暴露；`redactor.py` `_TW_ID_RE` 改採非英數邊界比對（修正含底線檔名漏脫敏），`transcriber.py` 補全常用簡繁對應並於本機 Ollama 請求略過環境 Proxy。（隨 `v1.6.0` 完成，2026-12-04） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。

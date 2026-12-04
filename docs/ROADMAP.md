@@ -5,21 +5,17 @@
 
 ## 現況
 
-Windows 11 / 10 原生純 GUI 的 LINE 本地對話與防過期媒體金庫（E2EE 媒體還原、本機快取歸檔、FTS5 全文檢索、規則式 AI 待辦與回覆建議），公開 repo，維護者自己創作，不是 fork；功能範圍見 `README.md` 核心特性，架構決策見 [`DECISIONS.md`](DECISIONS.md)，Windows 11 實機驗收紀錄見 [`ACCEPTANCE_2026-12-04.md`](ACCEPTANCE_2026-12-04.md)。原路線圖的 Phase 1–6 已全部完成並從本檔移除（歷史在 `git log`）。2026-12-04 查：open issue 0、open PR 0、Dependabot 告警 0、code scanning open 0 筆；`main` 上 `CI` 與 `CodeQL` 皆 success；最新 Release 是 v1.5.0（遠端只保留這一個 tag）；`main` 分支保護必要檢查是 `analyze` 與 `test (3.12)`。本機 `tools/test_product.ps1` 通過 `pytest` 131 項與 `node --test tests/test_center_requests.cjs` 8 項、`tools/tests` 契約測試通過 6 項（Python 3.14，2026-12-04）。近期已完成：更新下載白名單與大小上限（ADR-008）、本機 REST API Origin／Host 守衛與常數 allow-list CORS（ADR-010）、Windows 埠位獨佔綁定與衝突退避（`905a36a`）、訊息批次重播去重寫入（`7a116ad`）、中文子字串搜尋修正（`5ace0d0`）、附件訊息索引（`4b41b40`）、中央與右側分析面板防過期請求競態與錯誤 DOM 轉義（`7fe98de`、`32617bf`）、重複貼圖主鍵衝突修復與既有金庫 fallback 關聯（`949fb1f`）、儀表板實體媒體容量去重與依賴對齊（`7f7929a`）、媒體子資料夾依年-月／檔案類型分層與可重跑遷移及 Windows 11 實機驗收紀錄（`v1.5.0`）。（`gh issue list`／`gh pr list`／`gh api repos/SanHsien/line-vault/dependabot/alerts?state=open`／`gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open`／`gh run list -R SanHsien/line-vault -b main`／`gh release list -R SanHsien/line-vault`）
+Windows 11 / 10 原生純 GUI 的 LINE 本地對話與防過期媒體金庫（E2EE 媒體還原、本機快取歸檔、FTS5 全文檢索、規則式／自訂 LLM AI 分析、Whisper 離線語音轉繁中字幕，以及選用且具備機敏脫敏與確認流程的雲端鏡像與 Gemini 視覺萃取），公開 repo，維護者自己創作，不是 fork；功能範圍見 `README.md` 核心特性，架構決策見 [`DECISIONS.md`](DECISIONS.md)，Windows 11 實機驗收紀錄見 [`ACCEPTANCE_2026-12-04.md`](ACCEPTANCE_2026-12-04.md)。原路線圖的 Phase 1–6 與已條件解鎖的 4 項選用 AI／離線語音／雲端鏡像皆已完成並從本檔移除（歷史在 `git log`）。2026-12-04 查：open issue 0、open PR 0、Dependabot 告警 0、code scanning open 0 筆；`main` 上 `CI` 與 `CodeQL` 皆 success；最新 Release 是 v1.6.0（遠端只保留這一個 tag）；`main` 分支保護必要檢查是 `analyze` 與 `test (3.12)`。本機 `tools/test_product.ps1` 通過 `pytest` 138 項與 `node --test tests/test_center_requests.cjs` 9 項、`tools/tests` 契約測試通過 6 項（Python 3.14，2026-12-04）。打包產物體積對照（`tools/build_release.ps1`）：引入本機 `pywhispercpp` 離線語音推理前（`v1.5.0`）`LINE-Vault-win64.exe` 為 `14,892,385` bytes（`14.20 MiB`），納入後（`v1.6.0`）為 `32,285,608` bytes（`30.79 MiB`）。近期已完成：更新下載白名單與大小上限（ADR-008）、本機 REST API Origin／Host 守衛與常數 allow-list CORS（ADR-010）、Windows 埠位獨佔綁定與衝突退避（`905a36a`）、重複貼圖主鍵衝突修復與既有金庫 fallback 關聯（`949fb1f`）、儀表板實體媒體容量去重（`7f7929a`）、媒體子資料夾分層與可重跑遷移（`v1.5.0`），以及經維護者授權放寬本機承諾與接受執行檔體積膨脹後完成的 Google Drive／Sheets 脫敏雲端鏡像、Gemini 視覺 Function Calling 萃取、本機 Whisper 離線繁中字幕與自訂 LLM 端點（ADR-011、ADR-012，`v1.6.0`）。（`gh issue list`／`gh pr list`／`gh api repos/SanHsien/line-vault/dependabot/alerts?state=open`／`gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open`／`gh run list -R SanHsien/line-vault -b main`／`gh release list -R SanHsien/line-vault`）
 
 ## 近期：可以直接動手
 | 項目 | 為什麼 | 驗收方式 | 建議執行者 | 證據 |
 | --- | --- | --- | --- | --- |
-| （目前沒有） | 近期維護與條件已成立之中期項目（媒體子資料夾分層與遷移、Windows 11 實機驗收紀錄）皆已完成並隨 `v1.5.0` 發佈；剩餘皆為需放寬本機承諾或特定條件觸發之中期項目 | — | — | — |
+| （目前沒有） | 已授權解鎖之中期項目（雲端脫敏鏡像、Gemini 視覺萃取、Whisper 離線語音轉文字、自訂 LLM 端點）皆已完成並隨 `v1.6.0` 發佈；剩餘僅未觸發之背景排程項 | — | — | — |
 
 ## 中期：等條件成立再做
 | 項目 | 觸發條件 | 驗收方式 | 建議執行者 | 證據 |
 | --- | --- | --- | --- | --- |
-| Google Drive／Sheets 雲端外送鏡像（選用） | 維護者決定放寬「100% 本機、無外部上傳」的承諾 | 預設關閉、需使用者在 GUI 明確開啟；外送前有機敏欄位脫敏且有測試；`README.md`、`SECURITY.md` 的本機隱私原則同步改寫；`DECISIONS.md` 新增 ADR 寫明資料離開本機的範圍 | Claude Opus | `README.md:84`（目前承諾無雲端上傳）；`SECURITY.md` 本機隱私原則 1；`docs/ANALYSIS_EXTERNAL_WORKFLOWS.md`（借鏡來源）；原路線圖 Phase 7（`git show 99ae95f:docs/ROADMAP.md`） |
-| Gemini 視覺模型與 Function Calling 萃取收據、合約欄位（選用） | 上一列的雲端外送決定通過，且維護者決定接受把已落盤檔案送往外部模型 | 只對使用者指定的檔案隨選呼叫、金鑰只存本機設定不進 repo；送出前有脫敏與確認步驟；未設金鑰時功能不出現而不是報錯；測試涵蓋拒送與脫敏 | Claude Opus | `docs/ANALYSIS_EXTERNAL_WORKFLOWS.md`（兩階段原則：先收集分類儲存，再決定是否送 AI）；原路線圖 Phase 7 |
-| 本機 Whisper 離線語音轉文字 | 維護者要求，且打包後的 `LINE-Vault-win64.exe` 體積與啟動時間增加可接受 | 點擊語音訊息可離線產生繁中字幕；模型不進 repo、首次使用時下載並驗 SHA-256；`tools/build_release.ps1` 的產物大小在本列記下前後對照 | Claude Opus | 原路線圖「未來願景」（`git show 99ae95f:docs/ROADMAP.md`）；`tools/build_release.ps1` |
-| 自訂 LLM 端點（Ollama、OpenAI 相容） | 維護者要求更深的多輪洞察，且接受 OpenAI 相容端點可能是雲端 | 端點與金鑰在 GUI 設定；預設仍是現有的規則式分析；選到非 `127.0.0.1` 端點時顯示明確的資料外送提示；測試涵蓋未設定、連線失敗與回應格式錯誤 | Claude Sonnet | 原路線圖「未來願景」；`line_vault/analyzer.py`（現有規則式分析） |
-| 以 Windows 工作排程器在 LINE Vault 沒開著時也巡檢歸檔 | 實際出現「應用程式沒開、媒體過期而未歸檔」；先過 Windows 三問（偵測器與被監控物是否同生共死、既有機制是否已提供） | 工作排程器項目由 GUI 一鍵建立與移除；沒開 GUI 時增量歸檔成功；移除後無殘留；現有 `VaultAutoUpdater` 只在程序執行時巡檢，新機制不得與它重複同步同一批檔案 | Claude Opus | `line_vault/server.py:183`（`VaultAutoUpdater`）；原路線圖「未來願景」自動排程備份 |
+| 以 Windows 工作排程器在 LINE Vault 沒開著時也巡檢歸檔 | 實際出現「應用程式沒開、媒體過期而未歸檔」；先過 Windows 三問（偵測器與被監控物是否同生共死、既有機制是否已提供） | 工作排程器項目由 GUI 一鍵建立與移除；沒開 GUI 時增量歸檔成功；移除後無殘留；現有 `VaultAutoUpdater` 只在程序執行時巡檢，新機制不得與它重複同步同一批檔案 | Claude Opus | `line_vault/server.py`（`VaultAutoUpdater`）；原路線圖「未來願景」自動排程備份 |
 
 ## 刻意不做
 | 不做什麼 | 理由 | 什麼情況下重新考慮 |
@@ -29,7 +25,7 @@ Windows 11 / 10 原生純 GUI 的 LINE 本地對話與防過期媒體金庫（E2
 | 自動、未經使用者確認就發送 LINE 訊息 | 專案範圍只讀與建議；回覆草稿一律由使用者複製（`mission-reports/2026-10-31-line-vault.md:15`） | 維護者明確要求並設計逐次確認流程 |
 | 要求使用者手動逐一開啟聊天室媒體來補齊快取，或讓前端露出破圖 | 對數十個聊天室、成千上萬個檔案不可行；改用 LINE 內建批次下載加自動打撈，未落地的一律顯示待快取卡片（`AGENTS.md:41-47`） | LINE 取消批次下載或快取目錄結構改變到無法關聯 |
 | 引入 FastAPI、Flask、Electron 等外部 Web／桌面框架 | 零依賴、雙擊即啟動是產品賣點，也縮小攻擊面（`docs/DECISIONS.md` ADR-001） | 標準庫 `http.server` 無法滿足需求且有具體量測 |
-| 保留多個舊 Release／Tag | 維護者的單一最新 Release／Tag 政策（`AGENTS.md:13`）；遠端現在只有 v1.5.0 | 維護者改變發布政策 |
+| 保留多個舊 Release／Tag | 維護者的單一最新 Release／Tag 政策（`AGENTS.md:13`）；遠端現在只有 v1.6.0 | 維護者改變發布政策 |
 
 ## 維護方式
 自有 repo，直接在 `main` 上工作，不開分支與 PR。依賴由 Dependabot（pip、github-actions 每週）與每週一的 `Dependency freshness` 追蹤；合併前 `pwsh -NoProfile -File tools\dev_check.ps1`（compileall、ruff、契約測試、文件連結）與 `pwsh -NoProfile -File tools\test_product.ps1`（產品測試）全綠，CI 在 Windows 上跑 Python 3.10–3.14。中英文件（`README`、本檔）同一個 commit 改。修 `REVIEW.md` 列的問題時回註修復 commit 與日期。查現況：`gh issue list -R SanHsien/line-vault`、`gh api "repos/SanHsien/line-vault/code-scanning/alerts?state=open"`、`gh run list -R SanHsien/line-vault -b main -L 8`。
