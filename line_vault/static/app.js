@@ -120,6 +120,8 @@ document.addEventListener("DOMContentLoaded", () => {
   let dateFrom = "";
   let dateTo = "";
   let chatsCache = [];
+  let hasGeminiApiKey = false;
+  let pendingGeminiMediaId = null;
 
   // DOM Elements
   const btnOpenAbout = document.getElementById("btnOpenAbout");
@@ -198,6 +200,42 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnModalScanLine = document.getElementById("btnModalScanLine");
   const toggleAutoUpdate = document.getElementById("toggleAutoUpdate");
   const inputAutoUpdateInterval = document.getElementById("inputAutoUpdateInterval");
+
+  // Optional Whisper STT / Custom LLM / Gemini Extractor / Cloud Mirror DOM Elements
+  const selectWhisperModel = document.getElementById("selectWhisperModel");
+  const btnDownloadWhisperModel = document.getElementById("btnDownloadWhisperModel");
+  const whisperModelStatusText = document.getElementById("whisperModelStatusText");
+  const selectLlmMode = document.getElementById("selectLlmMode");
+  const customLlmFieldsWrap = document.getElementById("customLlmFieldsWrap");
+  const inputLlmEndpoint = document.getElementById("inputLlmEndpoint");
+  const inputLlmModel = document.getElementById("inputLlmModel");
+  const inputLlmApiKey = document.getElementById("inputLlmApiKey");
+  const btnClearLlmKey = document.getElementById("btnClearLlmKey");
+  const llmEgressWarningBox = document.getElementById("llmEgressWarningBox");
+  const chkLlmEgressConfirmed = document.getElementById("chkLlmEgressConfirmed");
+  const btnSaveAiLlmSettings = document.getElementById("btnSaveAiLlmSettings");
+  const geminiKeyStatusBadge = document.getElementById("geminiKeyStatusBadge");
+  const inputGeminiApiKey = document.getElementById("inputGeminiApiKey");
+  const btnClearGeminiKey = document.getElementById("btnClearGeminiKey");
+  const inputGeminiModel = document.getElementById("inputGeminiModel");
+  const btnSaveGeminiSettings = document.getElementById("btnSaveGeminiSettings");
+  const toggleCloudMirrorEnabled = document.getElementById("toggleCloudMirrorEnabled");
+  const selectCloudMirrorMode = document.getElementById("selectCloudMirrorMode");
+  const inputCloudMirrorEndpoint = document.getElementById("inputCloudMirrorEndpoint");
+  const inputCloudMirrorRange = document.getElementById("inputCloudMirrorRange");
+  const inputCloudMirrorToken = document.getElementById("inputCloudMirrorToken");
+  const btnClearCloudToken = document.getElementById("btnClearCloudToken");
+  const btnSaveCloudMirrorSettings = document.getElementById("btnSaveCloudMirrorSettings");
+  const btnPreviewCloudMirror = document.getElementById("btnPreviewCloudMirror");
+  const btnSyncCloudMirror = document.getElementById("btnSyncCloudMirror");
+  const cloudMirrorStatusBox = document.getElementById("cloudMirrorStatusBox");
+  const geminiConfirmModal = document.getElementById("geminiConfirmModal");
+  const btnCloseGeminiModal = document.getElementById("btnCloseGeminiModal");
+  const geminiConfirmPreviewBody = document.getElementById("geminiConfirmPreviewBody");
+  const inputGeminiUserNote = document.getElementById("inputGeminiUserNote");
+  const chkGeminiUploadConsent = document.getElementById("chkGeminiUploadConsent");
+  const btnCancelGeminiExtract = document.getElementById("btnCancelGeminiExtract");
+  const btnConfirmGeminiExtract = document.getElementById("btnConfirmGeminiExtract");
 
   // GUI Chat History Import Elements
   const txtImportSectionTitle = document.getElementById("txtImportSectionTitle");
@@ -367,6 +405,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!res.ok) return;
       const data = await res.json();
       const stats = data.stats || {};
+      hasGeminiApiKey = Boolean(data.has_gemini_api_key);
       kpiMonitoredChats.textContent = stats.monitored_chats || 0;
       kpiArchivedMedia.textContent = stats.archived_media_count || 0;
       kpiActionItems.textContent = stats.action_items_count || 0;
@@ -624,6 +663,86 @@ document.addEventListener("DOMContentLoaded", () => {
     centerContent.replaceChildren(state);
   }
 
+  function formatExtractionCardHtml(fields) {
+    if (!fields || typeof fields !== "object") return "";
+    const parts = [];
+    if (fields.doc_type || fields.title_or_subject) {
+      parts.push(`<b>[${escapeHtml(fields.doc_type || "other")}]</b> ${escapeHtml(fields.title_or_subject || "")}`);
+    }
+    if (fields.vendor_or_counterparty) parts.push(`對象：${escapeHtml(fields.vendor_or_counterparty)}`);
+    if (fields.total_amount) parts.push(`金額：${escapeHtml((fields.currency ? fields.currency + " " : "") + fields.total_amount)}`);
+    if (fields.document_date) parts.push(`日期：${escapeHtml(fields.document_date)}`);
+    if (fields.effective_or_due_date) parts.push(`期限：${escapeHtml(fields.effective_or_due_date)}`);
+    if (fields.reference_number) parts.push(`編號：${escapeHtml(fields.reference_number)}`);
+    if (parts.length === 0) return "";
+    return `<div class="extraction-summary-card">${parts.join(" ｜ ")}</div>`;
+  }
+
+  function isEndpointLocalhost(urlStr) {
+    const val = (urlStr || "").trim();
+    if (!val) return true;
+    try {
+      const u = new URL(val);
+      const h = (u.hostname || "").toLowerCase();
+      return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function refreshLlmEndpointUI() {
+    const isCustom = selectLlmMode && selectLlmMode.value === "custom_endpoint";
+    if (customLlmFieldsWrap) {
+      customLlmFieldsWrap.style.display = isCustom ? "block" : "none";
+    }
+    if (llmEgressWarningBox && inputLlmEndpoint) {
+      const ep = inputLlmEndpoint.value.trim();
+      const needsWarn = Boolean(isCustom && ep && !isEndpointLocalhost(ep));
+      llmEgressWarningBox.style.display = needsWarn ? "block" : "none";
+    }
+  }
+
+  async function openGeminiConfirmModal(mediaId) {
+    if (!geminiConfirmModal || !hasGeminiApiKey) return;
+    pendingGeminiMediaId = mediaId;
+    if (chkGeminiUploadConsent) chkGeminiUploadConsent.checked = false;
+    if (btnConfirmGeminiExtract) btnConfirmGeminiExtract.disabled = true;
+    if (inputGeminiUserNote) inputGeminiUserNote.value = "";
+    if (geminiConfirmPreviewBody) {
+      geminiConfirmPreviewBody.textContent = "正在產生送出前脫敏與檔案大小預覽...";
+    }
+    geminiConfirmModal.style.display = "flex";
+    try {
+      const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}/extract-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "預覽失敗");
+      const rc = data.redaction_counts || {};
+      const ctx = data.context_preview || {};
+      if (geminiConfirmPreviewBody) {
+        geminiConfirmPreviewBody.innerHTML = `
+          <div><b>目標外部主機：</b><code>${escapeHtml(data.target_host)}</code>（模型：<code>${escapeHtml(data.model)}</code>）</div>
+          <div><b>檔案類型與大小：</b><code>${escapeHtml(data.mime_type)}</code>・${formatBytes(data.size_bytes)}</div>
+          <div><b>對話／檔名預先脫敏：</b>共遮罩 <b>${rc.total || 0}</b> 處機敏欄位（身分證 ${rc.tw_id || 0}、卡號 ${rc.card || 0}、手機 ${rc.phone || 0}、Email ${rc.email || 0}、密鑰 ${rc.secret || 0}）</div>
+          <div style="margin-top:4px;"><b>脫敏檔名：</b><code>${escapeHtml(ctx.redacted_file_name || "")}</code></div>
+          ${ctx.redacted_message_text ? `<div><b>脫敏對話附註：</b>${escapeHtml(ctx.redacted_message_text)}</div>` : ""}
+        `;
+      }
+    } catch (err) {
+      if (geminiConfirmPreviewBody) {
+        geminiConfirmPreviewBody.textContent = `預覽失敗: ${err.message}`;
+      }
+    }
+  }
+
+  function closeGeminiConfirmModal() {
+    pendingGeminiMediaId = null;
+    if (geminiConfirmModal) geminiConfirmModal.style.display = "none";
+  }
+
   function renderMessages(messages) {
     if (messages.length === 0) {
       filterStatusText.textContent = "查無符合條件的訊息";
@@ -657,18 +776,40 @@ document.addEventListener("DOMContentLoaded", () => {
           `;
         }
       } else if (m.media_id && m.media_type === "image") {
+        const extractBtnHtml = hasGeminiApiKey
+          ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(m.media_id)}">🧾 萃取收據／合約</button>`
+          : "";
         mediaHtml = `
           <div class="media-preview-box">
             <a href="/api/media/file/${m.media_id}" target="_blank" title="點擊檢視原圖">
               <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" onerror="this.closest('.media-preview-box').style.display='none'; const fb = this.closest('.message-bubble').querySelector('.pending-media-box'); if (fb) fb.style.display='flex';" />
             </a>
           </div>
+          ${extractBtnHtml ? `<div class="media-action-row">${extractBtnHtml}</div>` : ""}
+          ${formatExtractionCardHtml(m.extracted_fields)}
           <div class="pending-media-box" style="display:none;padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;align-items:center;gap:10px;">
             <span style="font-size:22px;">🖼️</span>
             <div style="flex:1;">
               <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.text_content || (currentLang === "en" ? "[Photo]" : "[相片]"))}</div>
               <div style="font-size:11px;color:var(--text-muted);">${currentLang === "en" ? "Full-res original awaiting download. Use LINE 'Photos/Videos -> Select All Download' or Vault 'Scan Cache'." : "高畫質原檔尚待本機快取。可在 LINE「照片．影片」清單全選下載，或於金庫執行「掃描快取資料夾」批次打撈。"}</div>
             </div>
+          </div>
+        `;
+      } else if (m.media_id && m.media_type === "audio") {
+        const transcriptHtml = m.transcript_text
+          ? `<div class="transcript-box">🎙️ ${escapeHtml(m.transcript_text)}</div>`
+          : "";
+        mediaHtml = `
+          <div class="audio-vault-card" data-audio-media-id="${escapeHtml(m.media_id)}">
+            <div class="audio-vault-controls">
+              <audio controls preload="metadata">
+                <source src="/api/media/file/${m.media_id}" type="${m.mime_type || 'audio/wav'}">
+              </audio>
+              <button type="button" class="btn btn-sm btn-secondary btn-transcribe-audio" data-media-id="${escapeHtml(m.media_id)}">
+                🎙️ 離線轉繁中字幕
+              </button>
+            </div>
+            ${transcriptHtml}
           </div>
         `;
       } else if (m.media_id && m.media_type === "video") {
@@ -711,6 +852,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const icon = m.format_name === "pdf" ? "📄" : (m.format_name === "zip" ? "📦" : "📎");
         const fileUrl = m.media_id ? `/api/media/file/${m.media_id}` : "#";
         const downloadAttr = m.media_id ? `download="${escapeHtml(m.file_name || 'attachment')}"` : "";
+        const canExtractPdf = Boolean(hasGeminiApiKey && m.media_id && m.format_name === "pdf");
+        const extractBtnHtml = canExtractPdf
+          ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(m.media_id)}">🧾 萃取收據／合約</button>`
+          : "";
         mediaHtml = `
           <div class="file-attachment-card">
             <span class="file-attachment-icon">${icon}</span>
@@ -718,8 +863,10 @@ document.addEventListener("DOMContentLoaded", () => {
               <div class="file-attachment-name">${escapeHtml(m.file_name || "附件檔案")}</div>
               <div class="file-attachment-size">${formatBytes(m.media_size_bytes)}</div>
             </div>
+            ${extractBtnHtml}
             ${m.media_id ? `<a href="${fileUrl}" ${downloadAttr} class="btn btn-sm btn-outline">下載</a>` : ""}
           </div>
+          ${formatExtractionCardHtml(m.extracted_fields)}
         `;
       }
 
@@ -833,6 +980,17 @@ document.addEventListener("DOMContentLoaded", () => {
         thumbHtml = `<span class="fallback-icon">${icon}</span>`;
       }
 
+      const isPdfOrImage = item.media_type === "image" || item.format_name === "pdf";
+      const extractBtnHtml = hasGeminiApiKey && isPdfOrImage
+        ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(item.media_id)}">🧾 萃取收據／合約</button>`
+        : "";
+      const whisperBtnHtml = item.media_type === "audio"
+        ? `<button type="button" class="btn btn-sm btn-secondary btn-transcribe-audio" data-media-id="${escapeHtml(item.media_id)}">🎙️ 離線轉繁中字幕</button>`
+        : "";
+      const transcriptBlock = item.transcript_text
+        ? `<div class="transcript-box">🎙️ ${escapeHtml(item.transcript_text)}</div>`
+        : "";
+
       card.innerHTML = `
         <div class="media-card-thumb">${thumbHtml}</div>
         <div class="media-card-body">
@@ -841,7 +999,13 @@ document.addEventListener("DOMContentLoaded", () => {
             <span>${formatBytes(item.size_bytes)}</span>
             <span class="shield-badge-archived">🛡️ 永久保存</span>
           </div>
-          <a href="/api/media/file/${item.media_id}" download="${escapeHtml(item.file_name)}" class="btn btn-sm btn-outline" style="margin-top:4px;text-align:center;justify-content:center;">下載檔案</a>
+          ${transcriptBlock}
+          ${formatExtractionCardHtml(item.extracted_fields)}
+          <div class="media-action-row">
+            <a href="/api/media/file/${item.media_id}" download="${escapeHtml(item.file_name)}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;justify-content:center;">下載檔案</a>
+            ${whisperBtnHtml}
+            ${extractBtnHtml}
+          </div>
         </div>
       `;
       grid.appendChild(card);
@@ -883,7 +1047,10 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         if (requestId !== insightRequestId) return;
       }
-      if (!res.ok) throw new Error("取得分析失敗");
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(errPayload.error || "取得分析失敗");
+      }
       const insight = await res.json();
       if (requestId === insightRequestId) renderInsight(insight);
     } catch (err) {
@@ -957,7 +1124,10 @@ document.addEventListener("DOMContentLoaded", () => {
     insightContainer.innerHTML = `
       <!-- Summary -->
       <div class="insight-section">
-        <div class="insight-section-title">📌 對話重點摘要</div>
+        <div class="insight-section-title">
+          <span>📌 對話重點摘要</span>
+          <span class="engine-badge">${escapeHtml(insight.engine_used || "local-smart-rules")}</span>
+        </div>
         <div class="summary-text">${escapeHtml(summary)}</div>
       </div>
 
@@ -1443,7 +1613,10 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lang: currentLang }),
       });
-      if (!res.ok) throw new Error("分析失敗");
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "分析失敗");
+      }
       const insight = await res.json();
       renderInsight(insight);
       showToast("聊天室 AI 分析已刷新！", "⚡");
@@ -1455,16 +1628,42 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // 10. Settings & Sync Modal + Help Modal Handlers
+  async function refreshWhisperStatusUI() {
+    if (!whisperModelStatusText) return;
+    try {
+      const res = await fetch("/api/whisper/status");
+      if (!res.ok) return;
+      const ws = await res.json();
+      if (selectWhisperModel && ws.selected_model) {
+        selectWhisperModel.value = ws.selected_model;
+      }
+      const cur = (ws.models || []).find(m => m.model_name === ws.selected_model);
+      const installedTxt = cur && cur.installed
+        ? "✅ 已在本機通過 SHA-256 驗證就緒"
+        : "⬇️ 尚未下載（將於首次轉文字或手動點擊下載時自動下載並驗 SHA-256）";
+      const ffmpegTxt = ws.ffmpeg_available ? "ffmpeg 已就緒" : "目前無 ffmpeg（WAV 可直接離線轉譯）";
+      whisperModelStatusText.innerHTML = `模型目錄：<code>${escapeHtml(ws.models_dir || "")}</code><br>選定模型 <b>${escapeHtml(ws.selected_model || "base")}</b>：${installedTxt} ｜ ${ffmpegTxt}`;
+    } catch (e) {
+      // Keep default info text
+    }
+  }
+
   async function saveSettings(patch) {
     try {
-      await fetch("/api/settings", {
+      const res = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
+      if (res.ok) {
+        const updated = await res.json();
+        hasGeminiApiKey = Boolean(updated.has_gemini_api_key);
+        return updated;
+      }
     } catch (e) {
       // Background save silent error handling
     }
+    return null;
   }
 
   async function openSettingsModal() {
@@ -1478,6 +1677,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch("/api/status");
       if (res.ok) {
         const data = await res.json();
+        hasGeminiApiKey = Boolean(data.has_gemini_api_key);
         settingsVaultDir.textContent = data.vault_dir || "line-vault";
         settingsFts5.textContent = data.fts5_enabled ? "已啟用 (毫秒級搜尋)" : "未支援 (使用 LIKE 模式)";
         settingsLineStatus.textContent = data.line_detected ? "已偵測到本機 LINE" : "未偵測到 (可手動指定路徑)";
@@ -1501,10 +1701,49 @@ document.addEventListener("DOMContentLoaded", () => {
         if (chkAutoFiles) chkAutoFiles.checked = !!cfg.auto_download_files;
         if (toggleAutoUpdate) toggleAutoUpdate.checked = !!cfg.auto_update_enabled;
         if (inputAutoUpdateInterval) inputAutoUpdateInterval.value = cfg.auto_update_interval_minutes || 5;
+
+        if (selectWhisperModel) selectWhisperModel.value = cfg.whisper_model_name || "base";
+        if (selectLlmMode) selectLlmMode.value = cfg.llm_mode || "local_rules";
+        if (inputLlmEndpoint) inputLlmEndpoint.value = cfg.llm_endpoint_url || "http://127.0.0.1:11434/v1";
+        if (inputLlmModel) inputLlmModel.value = cfg.llm_model || "";
+        if (inputLlmApiKey) {
+          inputLlmApiKey.value = "";
+          inputLlmApiKey.placeholder = cfg.has_llm_api_key ? "已於本機儲存金鑰（輸入新值即可覆寫）" : "選填・僅存於本機設定";
+        }
+        if (chkLlmEgressConfirmed) chkLlmEgressConfirmed.checked = !!cfg.llm_egress_confirmed;
+        refreshLlmEndpointUI();
+
+        hasGeminiApiKey = Boolean(cfg.has_gemini_api_key);
+        if (geminiKeyStatusBadge) {
+          geminiKeyStatusBadge.textContent = hasGeminiApiKey ? "已儲存於本機（功能已顯示）" : "尚未設定（功能隱藏中）";
+          geminiKeyStatusBadge.className = hasGeminiApiKey ? "tag-green" : "tag-blue";
+        }
+        if (inputGeminiApiKey) {
+          inputGeminiApiKey.value = "";
+          inputGeminiApiKey.placeholder = hasGeminiApiKey ? "已於本機儲存金鑰（輸入新值即可覆寫）" : "輸入 Gemini API Key（僅存於本機 settings.json）";
+        }
+        if (inputGeminiModel) inputGeminiModel.value = cfg.gemini_model || "gemini-2.5-flash";
+
+        if (toggleCloudMirrorEnabled) toggleCloudMirrorEnabled.checked = !!cfg.cloud_mirror_enabled;
+        if (selectCloudMirrorMode) selectCloudMirrorMode.value = cfg.cloud_mirror_mode || "webhook";
+        if (inputCloudMirrorEndpoint) inputCloudMirrorEndpoint.value = cfg.cloud_mirror_endpoint || "";
+        if (inputCloudMirrorRange) inputCloudMirrorRange.value = cfg.cloud_mirror_sheet_range || "LINE_Vault!A1";
+        if (inputCloudMirrorToken) {
+          inputCloudMirrorToken.value = "";
+          inputCloudMirrorToken.placeholder = cfg.has_cloud_mirror_token ? "已於本機儲存 Token（輸入新值即可覆寫）" : "僅存於本機設定";
+        }
+        if (cloudMirrorStatusBox) {
+          const lastSync = cfg.cloud_mirror_last_synced_at ? `｜上次同步：${cfg.cloud_mirror_last_synced_at}` : "";
+          cloudMirrorStatusBox.textContent = cfg.cloud_mirror_enabled
+            ? `目前狀態：已啟用外送鏡像（模式：${cfg.cloud_mirror_mode || "webhook"}，外送前自動脫敏）${lastSync}`
+            : "目前狀態：預設關閉（純本機運作）。";
+        }
       }
     } catch (e) {
       // Settings read fallback
     }
+
+    refreshWhisperStatusUI();
   }
 
   if (chkAutoStickers) chkAutoStickers.addEventListener("change", (e) => saveSettings({ auto_download_stickers: e.target.checked }));
@@ -1549,6 +1788,248 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
   if (inputAutoUpdateInterval) inputAutoUpdateInterval.addEventListener("change", (e) => saveSettings({ auto_update_interval_minutes: parseInt(e.target.value, 10) || 5 }));
+
+  // Whisper model selection & SHA-256 verified download
+  if (selectWhisperModel) {
+    selectWhisperModel.addEventListener("change", async (e) => {
+      await saveSettings({ whisper_model_name: e.target.value });
+      await refreshWhisperStatusUI();
+      showToast(`已切換離線 Whisper 模型為 ${e.target.value}`, "🎙️");
+    });
+  }
+  if (btnDownloadWhisperModel) {
+    btnDownloadWhisperModel.addEventListener("click", async () => {
+      const modelName = selectWhisperModel ? selectWhisperModel.value : "base";
+      btnDownloadWhisperModel.disabled = true;
+      btnDownloadWhisperModel.textContent = "⏳ 下載與 SHA-256 驗證中...";
+      try {
+        await saveSettings({ whisper_model_name: modelName });
+        const res = await fetch("/api/whisper/download-model", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model_name: modelName }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || "下載失敗");
+        await refreshWhisperStatusUI();
+        showToast(`Whisper ${modelName} 模型下載並通過 SHA-256 驗證`, "✅");
+      } catch (err) {
+        showToast("模型下載/驗證失敗: " + err.message, "❌");
+      } finally {
+        btnDownloadWhisperModel.disabled = false;
+        btnDownloadWhisperModel.innerHTML = "<span>⬇️ 下載／校驗模型</span>";
+      }
+    });
+  }
+
+  // Custom LLM endpoint settings
+  if (selectLlmMode) selectLlmMode.addEventListener("change", refreshLlmEndpointUI);
+  if (inputLlmEndpoint) inputLlmEndpoint.addEventListener("input", refreshLlmEndpointUI);
+  if (btnClearLlmKey) {
+    btnClearLlmKey.addEventListener("click", async () => {
+      await saveSettings({ clear_llm_api_key: true });
+      if (inputLlmApiKey) {
+        inputLlmApiKey.value = "";
+        inputLlmApiKey.placeholder = "選填・僅存於本機設定";
+      }
+      showToast("已清除本機儲存的自訂 LLM 金鑰", "🗑️");
+    });
+  }
+  if (btnSaveAiLlmSettings) {
+    btnSaveAiLlmSettings.addEventListener("click", async () => {
+      const patch = {
+        llm_mode: selectLlmMode ? selectLlmMode.value : "local_rules",
+        llm_endpoint_url: inputLlmEndpoint ? inputLlmEndpoint.value.trim() : "",
+        llm_model: inputLlmModel ? inputLlmModel.value.trim() : "",
+        llm_egress_confirmed: chkLlmEgressConfirmed ? chkLlmEgressConfirmed.checked : false,
+      };
+      if (inputLlmApiKey && inputLlmApiKey.value.trim()) {
+        patch.llm_api_key = inputLlmApiKey.value.trim();
+      }
+      const updated = await saveSettings(patch);
+      if (updated) {
+        if (inputLlmApiKey) {
+          inputLlmApiKey.value = "";
+          inputLlmApiKey.placeholder = updated.has_llm_api_key ? "已於本機儲存金鑰（輸入新值即可覆寫）" : "選填・僅存於本機設定";
+        }
+        refreshLlmEndpointUI();
+        showToast("已儲存 AI 分析端點設定", "💾");
+      }
+    });
+  }
+
+  // Gemini Vision settings & secret visibility control
+  if (btnClearGeminiKey) {
+    btnClearGeminiKey.addEventListener("click", async () => {
+      const updated = await saveSettings({ clear_gemini_api_key: true });
+      if (inputGeminiApiKey) {
+        inputGeminiApiKey.value = "";
+        inputGeminiApiKey.placeholder = "輸入 Gemini API Key（僅存於本機 settings.json）";
+      }
+      hasGeminiApiKey = Boolean(updated && updated.has_gemini_api_key);
+      if (geminiKeyStatusBadge) {
+        geminiKeyStatusBadge.textContent = "尚未設定（功能隱藏中）";
+        geminiKeyStatusBadge.className = "tag-blue";
+      }
+      if (currentChatId) loadCenterContent();
+      showToast("已清除本機 Gemini API 金鑰（萃取按鈕已隱藏）", "🗑️");
+    });
+  }
+  if (btnSaveGeminiSettings) {
+    btnSaveGeminiSettings.addEventListener("click", async () => {
+      const patch = {
+        gemini_model: inputGeminiModel ? inputGeminiModel.value.trim() : "gemini-2.5-flash",
+      };
+      if (inputGeminiApiKey && inputGeminiApiKey.value.trim()) {
+        patch.gemini_api_key = inputGeminiApiKey.value.trim();
+      }
+      const updated = await saveSettings(patch);
+      if (updated) {
+        hasGeminiApiKey = Boolean(updated.has_gemini_api_key);
+        if (geminiKeyStatusBadge) {
+          geminiKeyStatusBadge.textContent = hasGeminiApiKey ? "已儲存於本機（功能已顯示）" : "尚未設定（功能隱藏中）";
+          geminiKeyStatusBadge.className = hasGeminiApiKey ? "tag-green" : "tag-blue";
+        }
+        if (inputGeminiApiKey) {
+          inputGeminiApiKey.value = "";
+          inputGeminiApiKey.placeholder = hasGeminiApiKey ? "已於本機儲存金鑰（輸入新值即可覆寫）" : "輸入 Gemini API Key（僅存於本機 settings.json）";
+        }
+        if (currentChatId) loadCenterContent();
+        showToast("已儲存 Gemini 視覺萃取設定", "💾");
+      }
+    });
+  }
+
+  // Google Drive / Sheets opt-in Cloud Mirror handlers
+  async function persistCloudMirrorSettings() {
+    const patch = {
+      cloud_mirror_enabled: toggleCloudMirrorEnabled ? toggleCloudMirrorEnabled.checked : false,
+      cloud_mirror_mode: selectCloudMirrorMode ? selectCloudMirrorMode.value : "webhook",
+      cloud_mirror_endpoint: inputCloudMirrorEndpoint ? inputCloudMirrorEndpoint.value.trim() : "",
+      cloud_mirror_sheet_range: inputCloudMirrorRange ? inputCloudMirrorRange.value.trim() : "LINE_Vault!A1",
+    };
+    if (inputCloudMirrorToken && inputCloudMirrorToken.value.trim()) {
+      patch.cloud_mirror_token = inputCloudMirrorToken.value.trim();
+    }
+    const updated = await saveSettings(patch);
+    if (updated && inputCloudMirrorToken) {
+      inputCloudMirrorToken.value = "";
+      inputCloudMirrorToken.placeholder = updated.has_cloud_mirror_token ? "已於本機儲存 Token（輸入新值即可覆寫）" : "僅存於本機設定";
+    }
+    return updated;
+  }
+
+  if (btnClearCloudToken) {
+    btnClearCloudToken.addEventListener("click", async () => {
+      await saveSettings({ clear_cloud_mirror_token: true });
+      if (inputCloudMirrorToken) {
+        inputCloudMirrorToken.value = "";
+        inputCloudMirrorToken.placeholder = "僅存於本機設定";
+      }
+      showToast("已清除雲端鏡像 Bearer Token", "🗑️");
+    });
+  }
+  if (btnSaveCloudMirrorSettings) {
+    btnSaveCloudMirrorSettings.addEventListener("click", async () => {
+      const updated = await persistCloudMirrorSettings();
+      if (updated && cloudMirrorStatusBox) {
+        cloudMirrorStatusBox.textContent = updated.cloud_mirror_enabled
+          ? `已儲存設定（外送鏡像已啟用・外送前自動脫敏）`
+          : "已儲存設定（外送鏡像目前維持關閉）。";
+      }
+      showToast("已儲存雲端鏡像設定", "💾");
+    });
+  }
+  if (btnPreviewCloudMirror) {
+    btnPreviewCloudMirror.addEventListener("click", async () => {
+      try {
+        await persistCloudMirrorSettings();
+        const res = await fetch("/api/cloud-mirror/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: currentChatId || "" }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "預覽失敗");
+        const rc = data.redaction_counts || {};
+        if (cloudMirrorStatusBox) {
+          cloudMirrorStatusBox.innerHTML = `<b>脫敏預覽：</b>待鏡像 ${data.chat_count || 0} 個聊天室、${data.message_count || 0} 則訊息；已遮罩 <b>${rc.total || 0}</b> 處機敏欄位（身分證 ${rc.tw_id || 0}、手機 ${rc.phone || 0}、Email ${rc.email || 0}、卡號 ${rc.card || 0}、密鑰 ${rc.secret || 0}）。`;
+        }
+      } catch (err) {
+        if (cloudMirrorStatusBox) cloudMirrorStatusBox.textContent = `預覽失敗: ${err.message}`;
+      }
+    });
+  }
+  if (btnSyncCloudMirror) {
+    btnSyncCloudMirror.addEventListener("click", async () => {
+      btnSyncCloudMirror.disabled = true;
+      btnSyncCloudMirror.textContent = "⏳ 外送鏡像中...";
+      try {
+        await persistCloudMirrorSettings();
+        const res = await fetch("/api/cloud-mirror/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: currentChatId || "" }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "鏡像失敗");
+        const rc = data.redaction_counts || {};
+        if (cloudMirrorStatusBox) {
+          cloudMirrorStatusBox.textContent = `已完成鏡像（${data.mode}）：送出 ${data.messages_mirrored || 0} 則脫敏訊息（共遮罩 ${rc.total || 0} 處機敏欄位），時間 ${data.synced_at || ""}`;
+        }
+        showToast("已完成脫敏雲端鏡像同步", "☁️");
+      } catch (err) {
+        if (cloudMirrorStatusBox) cloudMirrorStatusBox.textContent = `外送未執行: ${err.message}`;
+        showToast("雲端鏡像失敗: " + err.message, "⚠️");
+      } finally {
+        btnSyncCloudMirror.disabled = false;
+        btnSyncCloudMirror.textContent = "☁️ 立即外送脫敏鏡像";
+      }
+    });
+  }
+
+  // Gemini Confirm Modal Listeners
+  if (chkGeminiUploadConsent && btnConfirmGeminiExtract) {
+    chkGeminiUploadConsent.addEventListener("change", (e) => {
+      btnConfirmGeminiExtract.disabled = !e.target.checked;
+    });
+  }
+  if (btnCloseGeminiModal) btnCloseGeminiModal.addEventListener("click", closeGeminiConfirmModal);
+  if (btnCancelGeminiExtract) btnCancelGeminiExtract.addEventListener("click", closeGeminiConfirmModal);
+  if (geminiConfirmModal) {
+    geminiConfirmModal.addEventListener("click", (e) => {
+      if (e.target === geminiConfirmModal) closeGeminiConfirmModal();
+    });
+  }
+  if (btnConfirmGeminiExtract) {
+    btnConfirmGeminiExtract.addEventListener("click", async () => {
+      if (!pendingGeminiMediaId || !chkGeminiUploadConsent || !chkGeminiUploadConsent.checked) return;
+      const targetId = pendingGeminiMediaId;
+      btnConfirmGeminiExtract.disabled = true;
+      btnConfirmGeminiExtract.textContent = "⏳ 呼叫 Gemini Function Calling...";
+      try {
+        const res = await fetch(`/api/media/${encodeURIComponent(targetId)}/extract-fields`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            confirmed: true,
+            user_note: inputGeminiUserNote ? inputGeminiUserNote.value.trim() : "",
+            lang: currentLang,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "萃取失敗");
+        closeGeminiConfirmModal();
+        showToast("已完成收據／合約結構化欄位萃取", "🧾");
+        loadCenterContent();
+      } catch (err) {
+        showToast("Gemini 萃取失敗: " + err.message, "❌");
+      } finally {
+        btnConfirmGeminiExtract.disabled = false;
+        btnConfirmGeminiExtract.textContent = "確認送出並萃取";
+      }
+    });
+  }
 
   if (btnPickMediaDir) {
     btnPickMediaDir.addEventListener("click", async () => {
@@ -1998,7 +2479,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Purge any third-party browser extension DOM nodes appended to body
   function purgeInjectedExtensionNodes() {
-    const allowedIds = new Set(["settingsModal", "helpModal", "aboutModal", "conceptHelpModal", "toastContainer"]);
+    const allowedIds = new Set(["settingsModal", "helpModal", "aboutModal", "conceptHelpModal", "geminiConfirmModal", "toastContainer"]);
     Array.from(document.body.children).forEach((el) => {
       if (el.tagName === "SCRIPT") return;
       if (el.classList.contains("app-header") || el.classList.contains("main-layout")) return;
@@ -2301,6 +2782,45 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Delegate clicks on offline Whisper STT & Gemini extraction buttons inside center pane
+  document.addEventListener("click", async (e) => {
+    const sttBtn = e.target.closest(".btn-transcribe-audio");
+    if (sttBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const mediaId = sttBtn.getAttribute("data-media-id");
+      if (!mediaId) return;
+      sttBtn.disabled = true;
+      const origHtml = sttBtn.innerHTML;
+      sttBtn.textContent = "⏳ 離線 Whisper 轉譯中...";
+      try {
+        const res = await fetch(`/api/whisper/transcribe/${encodeURIComponent(mediaId)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "語音轉譯失敗");
+        showToast(data.cached ? "已載入快取繁中字幕" : "離線語音轉繁中字幕完成", "🎙️");
+        loadCenterContent();
+      } catch (err) {
+        showToast("語音轉文字失敗: " + err.message, "❌");
+      } finally {
+        sttBtn.disabled = false;
+        sttBtn.innerHTML = origHtml;
+      }
+      return;
+    }
+
+    const gemBtn = e.target.closest(".btn-gemini-extract");
+    if (gemBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const mediaId = gemBtn.getAttribute("data-media-id");
+      if (mediaId) openGeminiConfirmModal(mediaId);
+    }
+  });
+
   // Delegate all clicks on .btn-help elements across document
   document.addEventListener("click", (e) => {
     const helpBtn = e.target.closest(".btn-help");
@@ -2316,13 +2836,14 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initial Load
   updateLanguageUI();
   applyTheme(currentThemeMode);
-  loadCenterContent();
-  fetchStatus();
-  fetchChats().then(() => {
-    // Automatically select the first chat if available
-    if (chatsCache.length > 0) {
-      selectChat(chatsCache[0]);
-    }
+  fetchStatus().finally(() => {
+    loadCenterContent();
+    fetchChats().then(() => {
+      // Automatically select the first chat if available
+      if (chatsCache.length > 0) {
+        selectChat(chatsCache[0]);
+      }
+    });
   });
 // Heartbeat & graceful window shutdown
   function sendHeartbeat() {

@@ -3,23 +3,23 @@
 import sys
 from pathlib import Path
 
-from line_vault.analyzer import ChatAnalyzer
-from line_vault.archiver import MediaArchiver
-from line_vault.crypto import (
-    decrypt_e2ee_media,
-    derive_media_keys,
-    encrypt_e2ee_media,
-    sniff_media_format,
-)
-from line_vault.db import VaultDB
-
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 APP_NAME = "LINE Vault — 本地對話與防過期媒體中心"
 APP_VERSION = __version__
 APP_AUTHOR = "SanHsien"
 GITHUB_REPO = "SanHsien/line-vault"
 GITHUB_REPO_URL = "https://github.com/SanHsien/line-vault"
 GITHUB_RELEASES_URL = "https://github.com/SanHsien/line-vault/releases"
+
+from line_vault.analyzer import ChatAnalyzer  # noqa: E402
+from line_vault.archiver import MediaArchiver  # noqa: E402
+from line_vault.crypto import (  # noqa: E402
+    decrypt_e2ee_media,
+    derive_media_keys,
+    encrypt_e2ee_media,
+    sniff_media_format,
+)
+from line_vault.db import VaultDB  # noqa: E402
 
 
 def get_default_vault_dir() -> Path:

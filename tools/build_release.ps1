@@ -40,6 +40,8 @@ Start-Sleep -Milliseconds 300
     --noconsole `
     --name "LINE-Vault-win64" `
     --add-data "line_vault\static;line_vault/static" `
+    --hidden-import "pywhispercpp.model" `
+    --collect-all "pywhispercpp" `
     "line_vault\__main__.py"
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed with exit code $LASTEXITCODE"

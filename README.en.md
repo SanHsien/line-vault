@@ -81,7 +81,12 @@ LINE Desktop users frequently face critical frustrations:
 - **📥 1-Click Report Export & .txt Chat Import**:
   - **Report Export**: Download structured Markdown or full JSON conversation & AI reports with a single click.
   - **GUI Chat Import**: Directly upload and parse official LINE desktop/mobile exported `.txt` chat files.
-- **🔒 100% Local Privacy**: All database files, keys, and media remain strictly on the local machine with zero cloud telemetry.
+- **🔒 Local-First by Default, Opt-In Auditable Egress**: Core database decryption, FTS5 search, offline Whisper zh-TW subtitles, and rule-based AI insights run locally with zero background telemetry. Data leaves the machine only when the user explicitly enables opt-in cloud mirroring (Google Drive/Sheets), on-demand Gemini vision extraction (with PII redaction and per-file confirmation), or a non-loopback LLM endpoint.
+- **🎙️ Offline Voice Transcription & Optional AI Extensions**:
+  - **Offline Whisper Speech-to-Text**: Click any voice message to generate Traditional Chinese subtitles locally (model weights are excluded from git and SHA-256 verified on first download).
+  - **Gemini Vision Function Calling (Opt-In)**: Hidden until a local Gemini API key is configured; redacts sensitive fields and requires confirmation before extracting receipt/contract fields.
+  - **Custom LLM Endpoint (Opt-In)**: Supports local Ollama or OpenAI-compatible endpoints, showing explicit data-egress confirmation whenever a non-`127.0.0.1` host is chosen.
+  - **Redacted Cloud Mirror (Opt-In)**: Off by default; explicitly enabling it in the GUI redacts IDs, phone numbers, card numbers, and tokens before uploading to Google Drive, Google Sheets, or an HTTPS webhook.
 
 ---
 

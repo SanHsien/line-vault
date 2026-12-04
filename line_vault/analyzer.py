@@ -1,16 +1,83 @@
 """AI and rule-based chat analyzer for extracting action items, summaries, and smart replies."""
 
 import datetime
+import http.client
+import json
 import re
+import urllib.error
+import urllib.parse
+import urllib.request
 
+from line_vault import APP_VERSION
 from line_vault.db import VaultDB
+from line_vault.redactor import (
+    is_local_loopback_endpoint,
+    redact_messages_for_egress,
+    redact_sensitive_text,
+)
+
+
+def resolve_openai_chat_completions_url(endpoint_url: str) -> str:
+    """Validate and normalize an Ollama / OpenAI-compatible endpoint URL to ``.../chat/completions``."""
+    if not endpoint_url or not isinstance(endpoint_url, str):
+        raise ValueError("LLM_ENDPOINT_NOT_CONFIGURED: endpoint URL is empty")
+    cleaned = endpoint_url.strip()
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch == "\\" for ch in cleaned):
+        raise ValueError("LLM_INVALID_ENDPOINT_URL: unsafe characters in endpoint URL")
+    try:
+        parts = urllib.parse.urlsplit(cleaned)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("LLM_INVALID_ENDPOINT_URL: malformed URL") from exc
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("LLM_INVALID_ENDPOINT_URL: endpoint must start with http:// or https://")
+    if parts.username is not None or parts.password is not None or parts.fragment:
+        raise ValueError("LLM_INVALID_ENDPOINT_URL: URL userinfo and fragments are disallowed")
+
+    host = parts.hostname
+    if ":" in host and not host.startswith("["):
+        netloc = f"[{host}]:{port}" if port else f"[{host}]"
+    else:
+        netloc = f"{host}:{port}" if port else host
+
+    path = (parts.path or "").rstrip("/")
+    if path.endswith("/chat/completions"):
+        final_path = path
+    elif path.endswith("/v1") or path.endswith("/v1beta/openai"):
+        final_path = f"{path}/chat/completions"
+    elif not path:
+        final_path = "/v1/chat/completions"
+    else:
+        final_path = f"{path}/chat/completions"
+
+    return urllib.parse.urlunsplit((parts.scheme, netloc, final_path, parts.query, ""))
+
+
+def _extract_json_object(raw_content: str) -> dict:
+    """Parse JSON object from LLM text, stripping optional Markdown code fences."""
+    text = str(raw_content or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError("LLM_INVALID_RESPONSE_FORMAT: content is not valid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM_INVALID_RESPONSE_FORMAT: root JSON value must be an object")
+    return parsed
 
 
 class ChatAnalyzer:
     """Analyzes chat messages to extract action items, summaries, file health, and suggested replies."""
 
-    def __init__(self, db: VaultDB):
+    def __init__(self, db: VaultDB, *, opener: urllib.request.OpenerDirector | None = None):
         self.db = db
+        self._opener = opener
 
     def analyze_chat(self, chat_id: str, lang: str = "zh-TW") -> dict:
         """Analyze message history for the given chat and save insight."""
@@ -425,6 +492,18 @@ class ChatAnalyzer:
         else:
             urgency = "normal"
 
+        settings = self.db.get_settings()
+        if settings.get("llm_mode") == "custom_endpoint":
+            return self._analyze_via_custom_llm(
+                chat_id=chat_id,
+                chat_name=chat_name,
+                messages=messages,
+                important_files=important_files,
+                fallback_urgency=urgency,
+                lang=lang,
+                settings=settings,
+            )
+
         return self.db.save_insight(
             chat_id=chat_id,
             summary=summary,
@@ -433,4 +512,156 @@ class ChatAnalyzer:
             important_files=important_files,
             urgency=urgency,
             engine_used="local-smart-rules",
+        )
+
+    def _analyze_via_custom_llm(
+        self,
+        *,
+        chat_id: str,
+        chat_name: str,
+        messages: list[dict],
+        important_files: list[dict],
+        fallback_urgency: str,
+        lang: str,
+        settings: dict,
+    ) -> dict:
+        """Run chat insight generation against a configured Ollama or OpenAI-compatible endpoint."""
+        raw_endpoint = str(settings.get("llm_endpoint_url") or "").strip()
+        model_name = str(settings.get("llm_model") or "").strip()
+        api_key = str(settings.get("llm_api_key") or "").strip()
+        if not raw_endpoint or not model_name:
+            raise ValueError("LLM_ENDPOINT_NOT_CONFIGURED: both endpoint URL and model name are required")
+
+        completions_url = resolve_openai_chat_completions_url(raw_endpoint)
+        is_local = is_local_loopback_endpoint(raw_endpoint)
+        if not is_local and not settings.get("llm_egress_confirmed", False):
+            raise PermissionError(
+                "LLM_EXTERNAL_EGRESS_UNCONFIRMED: non-127.0.0.1 endpoint requires explicit data-egress confirmation"
+            )
+
+        recent = messages[-80:] if len(messages) > 80 else messages
+        if is_local:
+            prepared_msgs = recent
+            safe_chat_name = chat_name
+        else:
+            prepared_msgs, _ = redact_messages_for_egress(recent)
+            safe_chat_name, _ = redact_sensitive_text(chat_name)
+
+        transcript_lines = []
+        for m in prepared_msgs:
+            sender = m.get("sender_name") or "Member"
+            body = (m.get("text_content") or "").replace("\n", " ").strip()
+            fname = m.get("file_name") or ""
+            if body or fname:
+                transcript_lines.append(f"[{sender}] {body} {f'(file: {fname})' if fname else ''}".strip())
+
+        is_en = bool(lang and lang.lower().startswith("en"))
+        target_lang = "English" if is_en else "Traditional Chinese (繁體中文)"
+        system_prompt = (
+            f"You are LINE Vault's conversation analyst. Respond strictly with a single JSON object in {target_lang} "
+            "containing keys: \"summary\" (non-empty string), \"urgency\" (\"high\"|\"medium\"|\"normal\"), "
+            "\"action_items\" (array of {\"title\", \"assignee\", \"due_hint\", \"priority\", \"category\"}), "
+            "and \"suggested_replies\" (array of {\"label\", \"tone\", \"text\"})."
+        )
+        user_prompt = (
+            f"Chat Name: {safe_chat_name}\n"
+            f"Messages ({len(transcript_lines)}):\n" + "\n".join(transcript_lines[:80])
+        )
+
+        payload = {
+            "model": model_name,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": f"LINE-Vault/{APP_VERSION}",
+        }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        req = urllib.request.Request(
+            completions_url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        if self._opener is not None:
+            active_opener = self._opener
+        elif is_local:
+            active_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        else:
+            active_opener = urllib.request.build_opener()
+        try:
+            with active_opener.open(req, timeout=30.0) as resp:
+                raw_resp = resp.read(2 * 1024 * 1024)
+        except (urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+            raise ConnectionError(f"LLM_CONNECTION_FAILED: {type(exc).__name__}") from exc
+
+        try:
+            envelope = json.loads(raw_resp.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("LLM_INVALID_RESPONSE_FORMAT: HTTP body is not valid JSON") from exc
+
+        choices = envelope.get("choices") if isinstance(envelope, dict) else None
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("LLM_INVALID_RESPONSE_FORMAT: missing choices array")
+        first_msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        content_str = first_msg.get("content") if isinstance(first_msg, dict) else None
+        if not isinstance(content_str, str) or not content_str.strip():
+            raise ValueError("LLM_INVALID_RESPONSE_FORMAT: missing choices[0].message.content")
+
+        parsed = _extract_json_object(content_str)
+        llm_summary = parsed.get("summary")
+        if not isinstance(llm_summary, str) or not llm_summary.strip():
+            raise ValueError("LLM_INVALID_RESPONSE_FORMAT: JSON object must contain non-empty 'summary'")
+
+        llm_urgency = str(parsed.get("urgency") or fallback_urgency).strip().lower()
+        if llm_urgency not in ("high", "medium", "normal"):
+            llm_urgency = fallback_urgency
+
+        llm_actions: list[dict] = []
+        raw_actions = parsed.get("action_items")
+        if raw_actions is not None and not isinstance(raw_actions, list):
+            raise ValueError("LLM_INVALID_RESPONSE_FORMAT: 'action_items' must be a list")
+        for item in raw_actions or []:
+            if isinstance(item, dict) and str(item.get("title") or "").strip():
+                prio = str(item.get("priority") or "medium").lower()
+                if prio not in ("high", "medium", "low"):
+                    prio = "medium"
+                cat = str(item.get("category") or "task").lower()
+                if cat not in ("deadline", "finance", "question", "task"):
+                    cat = "task"
+                llm_actions.append({
+                    "title": str(item.get("title")).strip()[:100],
+                    "assignee": str(item.get("assignee") or ("Team" if is_en else "團隊")).strip(),
+                    "due_hint": str(item.get("due_hint") or ("Pending" if is_en else "待執行")).strip(),
+                    "priority": prio,
+                    "source_message_id": "",
+                    "category": cat,
+                })
+
+        llm_replies: list[dict] = []
+        raw_replies = parsed.get("suggested_replies")
+        if raw_replies is not None and not isinstance(raw_replies, list):
+            raise ValueError("LLM_INVALID_RESPONSE_FORMAT: 'suggested_replies' must be a list")
+        for rep in raw_replies or []:
+            if isinstance(rep, dict) and str(rep.get("text") or "").strip():
+                llm_replies.append({
+                    "label": str(rep.get("label") or ("Reply" if is_en else "建議回覆")).strip(),
+                    "tone": str(rep.get("tone") or ("Polite" if is_en else "專業禮貌")).strip(),
+                    "text": str(rep.get("text")).strip(),
+                })
+
+        return self.db.save_insight(
+            chat_id=chat_id,
+            summary=llm_summary.strip(),
+            action_items=llm_actions,
+            suggested_replies=llm_replies,
+            important_files=important_files,
+            urgency=llm_urgency,
+            engine_used=f"custom-llm:{model_name}",
         )

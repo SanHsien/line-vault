@@ -128,6 +128,31 @@
 
 ---
 
+## ADR-011: 選用雲端鏡像、Gemini 視覺 Function Calling 與自訂 LLM 端點之資料外送邊界、脫敏與逐次確認機制
+
+- **狀態**：已採用 (Accepted)
+- **背景**：維護者於 2026-12-04 明確放寬「100% 本機、無外部上傳」承諾，核准啟用原路線圖中期項目的三項外部 AI／雲端擴充功能（Google Drive／Sheets 鏡像、Gemini 視覺萃取收據／合約、自訂 Ollama／OpenAI 相容 LLM 端點）。若直接將原始對話或檔案送往外部端點，仍存在身分證字號、金融卡號、電話、Token 外洩與靜默誤觸風險。
+- **決策**：
+  1. **預設零外送（Opt-In by Default）**：`cloud_mirror_enabled` 預設為 `False`，`llm_mode` 預設維持 `local_rules`，未設定 `gemini_api_key` 時 UI 完全不渲染 Gemini 萃取按鈕（`has_gemini_api_key` 為 `False`）而非顯示後點擊報錯。
+  2. **本機金鑰安全儲存與遮罩**：`cloud_mirror_token`、`gemini_api_key`、`llm_api_key` 只存於本機 `<vault_dir>/settings.json`（受 `.gitignore` 排除），不進程式碼或日誌；`GET/POST /api/settings` 透過 `db.get_public_settings()` 永遠只回傳空字串與 `has_*` 布林狀態，更改至新的非 loopback 端點自動重置 `llm_egress_confirmed`。
+  3. **統一前置與二次脫敏（`line_vault/redactor.py`）**：外送雲端鏡像、Gemini 提示／對話附註與非本機自訂 LLM 前，一律以 `redact_sensitive_text()` 遮罩台灣身分證字號（包含以底線串接之檔名）、手機／市話、Email、Luhn 信用卡號、銀行帳號及 Bearer／API 金鑰為 `[REDACTED_*]`。
+  4. **SSRF 與明確人工確認**：Webhook 鏡像強制限定 public `https://` 並擋下 loopback 與私有網段；Gemini 萃取採「`extract-preview` 預覽 -> 前端逐檔案勾選確認 -> `confirmed: true` 呼叫 Function Calling」兩階段確認；非 `127.0.0.1`／`localhost`／`[::1]` 的自訂 LLM 端點在 GUI 顯示醒目外送提示，未勾選確認前於後端以 HTTP `403` 拒送（本機 loopback 端點則明確略過環境 Proxy 直連）。
+- **後果**：維護既有的純本機預設體驗同時，讓使用者能在充分知情與最小風險下取用雲端備份與結構化 AI 萃取；`README.md`、`README.en.md` 與 `SECURITY.md` 同步更新為「預設本機離線、選用外送可稽核」。
+
+---
+
+## ADR-012: 本機 Whisper 離線語音轉文字與模型 SHA-256 驗證及執行檔體積取捨
+
+- **狀態**：已採用 (Accepted)
+- **背景**：使用者授權接受執行檔體積膨脹以解鎖本機離線語音轉繁體中文字幕（`ggml` 推論，不傳送音檔至雲端）。需兼顧 Python 3.10–3.14 Windows CI 相容性、零倉庫體積污染、模型下載完整性與無主控台視窗（`--noconsole`）穩定性。
+- **決策**：
+  1. 採用提供完整 Windows x64 `cp310`–`cp314` 預編譯 wheel 的 **`pywhispercpp>=1.5.1`**（於 `build_release.ps1` 加入 `--hidden-import pywhispercpp.model --collect-all pywhispercpp` 收納 `_pywhispercpp*.pyd`、`whisper-*.dll`、`ggml-*.dll` 與 `numpy`）。
+  2. 模型檔（`tiny` / `base` / `small` GGML weights）**不進 git repo**；僅於使用者在設定頁主動下載或首次點擊語音訊息「🎙️ 離線轉繁中字幕」時下載至 `<vault_dir>/models/` `.part` 暫存檔，強制比對內建官方 HuggingFace `ggerganov/whisper.cpp` **SHA-256 雜湊**，不符即刻刪除並拒絕載入。
+  3. 透過標準庫 `wave` + `numpy` 直接解碼／重採樣 PCM WAV 至 16 kHz mono `float32`（其餘壓縮音訊呼叫 `ffmpeg`），關閉 stderr 重導與進度輸出確保 PyInstaller `--noconsole` 模式安全，將繁簡正規化後的字幕存於 `audio_transcripts` SQLite 資料表供離線快取顯示。
+- **後果**：獨立 Windows 執行檔 `LINE-Vault-win64.exe` 由 `v1.5.0` 的 **`14,892,385` bytes（`14.20 MiB`）** 增加至 `v1.6.0` 的 **`32,285,608` bytes（`30.79 MiB`）**（`+17,393,223` bytes），仍在單檔快速啟動合理範圍內，且語音轉譯全程於使用者本機離線執行。
+
+---
+
 ## 相關文件
 
 - [全域協作與代理規則 (AGENTS.md)](../AGENTS.md)
