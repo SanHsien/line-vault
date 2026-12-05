@@ -313,12 +313,15 @@ def download_and_archive_obs_media(
             media_type=info["media_type"] if info["media_type"] != "file" else content_type,
             source_role="original",
         )
-        dest_file = chat_folder / f"{safe_msg}_{sha10}{ext}"
+        storage_root = archiver._get_storage_root().resolve()
+        dest_file = (chat_folder / f"{safe_msg}_{sha10}{ext}").resolve()
+        if storage_root not in dest_file.parents:
+            raise ValueError("Resolved destination escapes configured vault storage root")
         dest_file.write_bytes(raw_bytes)
         try:
-            rel_path = dest_file.relative_to(archiver.vault_dir).as_posix()
+            rel_path = dest_file.relative_to(archiver.vault_dir.resolve()).as_posix()
         except ValueError:
-            rel_path = str(dest_file.resolve())
+            rel_path = str(dest_file)
         media_id = f"m_{safe_msg}_{sha10[:8]}"
 
         rec = archiver.db.register_media(

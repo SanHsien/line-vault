@@ -1126,18 +1126,19 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             from line_vault.obs_downloader import download_and_archive_obs_media
 
             body = self._read_json_body()
-            message_id = str(body.get("message_id") or "").strip()
-            chat_id = str(body.get("chat_id") or "").strip()
-            if not message_id:
+            req_message_id = str(body.get("message_id") or "").strip()
+            if not req_message_id:
                 return self._send_error("message_id is required", status=400)
-            msg = self.db.get_message(message_id) if hasattr(self.db, "get_message") else None
+            msg = self.db.get_message(req_message_id) if hasattr(self.db, "get_message") else None
             if not msg:
                 return self._send_error("Message not found", status=404)
-            resolved_cid = chat_id or str(msg.get("chat_id") or "")
+            # Always use trusted DB-sourced message_id and chat_id (never taint filesystem paths with request body)
+            trusted_mid = str(msg.get("message_id") or "")
+            trusted_cid = str(msg.get("chat_id") or "")
             res = download_and_archive_obs_media(
                 self.archiver,
-                message_id=message_id,
-                chat_id=resolved_cid,
+                message_id=trusted_mid,
+                chat_id=trusted_cid,
                 content_type=str(msg.get("content_type") or "image"),
                 file_name=str(msg.get("file_name") or ""),
                 key_material=body.get("key_material") or None,
