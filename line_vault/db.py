@@ -234,6 +234,8 @@ class VaultDB:
             "auto_download_videos": True,
             "auto_download_files": True,
             "obs_auto_download_enabled": True,
+            "ai_default_provider": "local_rules",
+            "ai_oauth_model": "anthropic/claude-sonnet-4.5",
             "media_storage_dir": default_storage,
             "line_download_dir": "",
             "organize_by_chat_name": True,

@@ -1942,3 +1942,87 @@ body > *:not(.app-header):not(.main-layout):not(.modal-overlay):not(.toast-conta
 }
 .lv-lightbox-prev { left: 16px; }
 .lv-lightbox-next { right: 16px; }
+
+/* Right-Panel 3 Mini-Tabs & Collapsible Groups */
+.insight-tabs-bar {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+}
+.insight-tab-btn {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.insight-tab-btn:hover { color: var(--text-main); }
+.insight-tab-btn.active {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--text-main);
+}
+.insight-collapse-group {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed var(--border-color);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.insight-collapse-group summary {
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+.media-health-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.action-item-title.js-jump-msg {
+  cursor: pointer;
+}
+.action-item-title.js-jump-msg:hover {
+  text-decoration: underline;
+}
+
+/* Message Jump-Highlight Flash & Per-Message AI Button */
+@keyframes lvHighlightPulse {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.75); background: rgba(16, 185, 129, 0.16); }
+  70% { box-shadow: 0 0 0 10px rgba(16, 185, 129, 0); background: rgba(16, 185, 129, 0.08); }
+  100% { box-shadow: none; background: transparent; }
+}
+.message-row.lv-msg-highlight {
+  border-radius: 10px;
+  animation: lvHighlightPulse 2.2s ease-out;
+}
+.btn-ai-msg {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 13px;
+  opacity: 0.55;
+  padding: 0 3px;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.btn-ai-msg:hover {
+  opacity: 1;
+  transform: scale(1.12);
+}

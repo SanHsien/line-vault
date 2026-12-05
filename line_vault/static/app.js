@@ -856,6 +856,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const row = document.createElement("div");
       const isMine = m.sender_name === "我";
       row.className = `message-row ${isMine ? "mine" : "others"}`;
+      if (m.message_id) row.setAttribute("data-msg-id", String(m.message_id));
 
       const msgChatIdAttr = escapeHtml(m.chat_id || currentChatId || "");
       const msgChatNameAttr = escapeHtml(m.chat_name || (currentChat ? currentChat.chat_name : "") || "");
@@ -1038,6 +1039,7 @@ document.addEventListener("DOMContentLoaded", () => {
         <div class="message-meta">
           <span>${formatTime(m.timestamp_ms)}</span>
           ${shieldBadge}
+          <button type="button" class="btn-ai-msg js-analyze-single-msg" data-msg-id="${msgIdAttr}" title="用 AI 分析此則訊息（可自由選擇 AI）">🧠</button>
           <button class="${starClass}" data-msg-id="${m.message_id}" title="${starTitle}">${starIcon}</button>
         </div>
       `;
@@ -1217,6 +1219,52 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  let activeInsightTab = "replies";
+
+  function jumpToMessageInChat(msgId, fallbackText) {
+    const doScroll = () => {
+      let targetRow = null;
+      if (msgId) {
+        const rows = centerContent.querySelectorAll(".message-row[data-msg-id]");
+        for (const r of rows) {
+          if (r.getAttribute("data-msg-id") === msgId) {
+            targetRow = r;
+            break;
+          }
+        }
+      }
+      if (!targetRow && fallbackText) {
+        const needle = String(fallbackText).replace(/\.\.\.$/, "").trim().slice(0, 18);
+        if (needle) {
+          const rows = centerContent.querySelectorAll(".message-row");
+          for (const r of rows) {
+            if ((r.textContent || "").includes(needle)) {
+              targetRow = r;
+              break;
+            }
+          }
+        }
+      }
+      if (!targetRow) {
+        showToast("目前對話檢視中找不到對應訊息", "⚠️");
+        return;
+      }
+      targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+      targetRow.classList.remove("lv-msg-highlight");
+      void targetRow.offsetWidth;
+      targetRow.classList.add("lv-msg-highlight");
+      setTimeout(() => targetRow.classList.remove("lv-msg-highlight"), 2400);
+    };
+
+    if (activeTab !== "messages") {
+      activeTab = "messages";
+      viewTabs.forEach((t) => t.classList.toggle("active", t.getAttribute("data-tab") === "messages"));
+      loadCenterContent().then(() => setTimeout(doScroll, 80));
+    } else {
+      doScroll();
+    }
+  }
+
   function renderInsight(insight) {
     // Urgency pill
     const urgency = insight.urgency || "normal";
@@ -1228,46 +1276,99 @@ document.addEventListener("DOMContentLoaded", () => {
     const importantFiles = insight.important_files || [];
     const suggestedReplies = insight.suggested_replies || [];
 
-    // Action Items HTML
-    let actionItemsHtml = "";
-    if (actionItems.length === 0) {
-      actionItemsHtml = '<p style="font-size:12px;color:var(--text-sub);">對話中未偵測到明確期限、金流或待辦要求。</p>';
-    } else {
-      actionItemsHtml = actionItems.map((item, idx) => `
-        <div class="action-item-card p-${item.priority} ${item.done ? 'done' : ''}" data-idx="${idx}">
+    const pendingActions = actionItems.map((item, idx) => ({ item, idx })).filter((x) => !x.item.done);
+    const doneActions = actionItems.map((item, idx) => ({ item, idx })).filter((x) => x.item.done);
+
+    const renderActionCard = ({ item, idx }) => {
+      const srcMid = escapeHtml(item.source_message_id || item.message_id || "");
+      return `
+        <div class="action-item-card p-${item.priority} ${item.done ? 'done' : ''}" data-idx="${idx}" data-src-msg-id="${srcMid}">
           <div class="action-item-header">
-            <label style="display:flex;align-items:center;cursor:pointer;">
+            <label style="display:flex;align-items:center;cursor:pointer;" class="js-stop-jump">
               <input type="checkbox" class="action-checkbox" data-idx="${idx}" ${item.done ? 'checked' : ''} />
               <span class="action-category-tag">${getCategoryLabel(item.category)}</span>
             </label>
-            <span class="action-priority-badge ${item.priority}">${item.priority.toUpperCase()}</span>
+            <span class="action-priority-badge ${item.priority}">${(item.priority || "medium").toUpperCase()}</span>
           </div>
-          <div class="action-item-title ${item.done ? 'done' : ''}">${escapeHtml(item.title)}</div>
+          <div class="action-item-title js-jump-msg ${item.done ? 'done' : ''}" data-msg-id="${srcMid}" title="點擊跳轉至該則對話">${escapeHtml(item.title)}</div>
           <div class="action-item-footer">
             <span>👤 ${escapeHtml(item.assignee || "團隊")}</span>
             <span>⏳ ${escapeHtml(item.due_hint || "無指定期限")}</span>
           </div>
         </div>
-      `).join("");
+      `;
+    };
+
+    let actionItemsHtml = "";
+    if (actionItems.length === 0) {
+      actionItemsHtml = '<p style="font-size:12px;color:var(--text-sub);">對話中未偵測到明確期限、金流或待辦要求。</p>';
+    } else {
+      const visiblePending = pendingActions.slice(0, 6);
+      const hiddenPending = pendingActions.slice(6);
+      actionItemsHtml = visiblePending.map(renderActionCard).join("");
+      if (hiddenPending.length > 0) {
+        actionItemsHtml += `
+          <details class="insight-collapse-group">
+            <summary>展開其餘 ${hiddenPending.length} 項待處理項目</summary>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+              ${hiddenPending.map(renderActionCard).join("")}
+            </div>
+          </details>
+        `;
+      }
+      if (doneActions.length > 0) {
+        actionItemsHtml += `
+          <details class="insight-collapse-group">
+            <summary>✓ 已完成（${doneActions.length} 項・已自動收合）</summary>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+              ${doneActions.map(renderActionCard).join("")}
+            </div>
+          </details>
+        `;
+      }
     }
 
-    // Important Files HTML
+    // Compact Media Status (replaces long noisy file-inspection list)
+    const archivedFiles = importantFiles.filter((f) => f.status === "archived");
+    const pendingFiles = importantFiles.filter((f) => f.status !== "archived");
+    const renderFileRow = (f) => {
+      const fMid = escapeHtml(f.message_id || "");
+      return `
+        <div class="file-health-item js-jump-msg" data-msg-id="${fMid}" title="點擊跳轉至該則檔案訊息" style="cursor:pointer;">
+          <span class="file-health-name" title="${escapeHtml(f.file_name)}">${escapeHtml(f.file_name)}</span>
+          <span class="file-health-status ${f.status}">
+            ${f.status === "archived" ? "🛡️ 已歸檔" : "⏳ 待下載"}
+          </span>
+        </div>
+      `;
+    };
+
     let filesHtml = "";
     if (importantFiles.length === 0) {
       filesHtml = '<p style="font-size:12px;color:var(--text-sub);">本聊天室暫無附件或媒體流通。</p>';
     } else {
-      filesHtml = importantFiles.map(f => `
-        <div class="file-health-item">
-          <span class="file-health-name" title="${escapeHtml(f.file_name)}">${escapeHtml(f.file_name)}</span>
-          <span class="file-health-status ${f.status}">
-            ${f.status === "archived" ? "🛡️ 已永久留存" : (f.status === "cached_pending" ? "⏳ 待下載原檔" : "⚠️ 需快取")}
-          </span>
+      const summaryBar = `
+        <div class="media-health-summary-bar">
+          <span>🛡️ 已永久歸檔 <strong>${archivedFiles.length}</strong>・待補齊 <strong>${pendingFiles.length}</strong></span>
+          ${pendingFiles.length > 0 ? '<button type="button" class="btn btn-sm btn-accent js-insight-upgrade-now">⚡ 立即補齊</button>' : ""}
         </div>
-      `).join("");
+      `;
+      const topPending = pendingFiles.slice(0, 8);
+      const restPending = pendingFiles.slice(8);
+      let listHtml = topPending.map(renderFileRow).join("");
+      if (restPending.length > 0) {
+        listHtml += `<details class="insight-collapse-group"><summary>展開其餘 ${restPending.length} 筆待補齊項目</summary><div style="margin-top:6px;">${restPending.map(renderFileRow).join("")}</div></details>`;
+      }
+      if (archivedFiles.length > 0) {
+        listHtml += `<details class="insight-collapse-group"><summary>🛡️ 已永久保存檔案（${archivedFiles.length} 筆）</summary><div style="margin-top:6px;">${archivedFiles.slice(0, 20).map(renderFileRow).join("")}</div></details>`;
+      }
+      filesHtml = summaryBar + listHtml;
     }
 
-    // Suggested Replies HTML
-    let repliesHtml = suggestedReplies.map(r => `
+    // Suggested Replies HTML (NO inline onclick quoting bugs!)
+    let repliesHtml = suggestedReplies.length === 0
+      ? '<p style="font-size:12px;color:var(--text-sub);">暫無建議回覆草稿。</p>'
+      : suggestedReplies.map((r, idx) => `
       <div class="suggested-reply-card">
         <div class="suggested-reply-header">
           <span class="reply-label">${escapeHtml(r.label)}</span>
@@ -1275,10 +1376,10 @@ document.addEventListener("DOMContentLoaded", () => {
         </div>
         <div class="reply-text">${escapeHtml(r.text)}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="copy-reply-btn" onclick="copySuggestedReply(${JSON.stringify(r.text)})">
+          <button type="button" class="copy-reply-btn js-copy-reply" data-reply-idx="${idx}">
             📋 複製回覆
           </button>
-          <button class="copy-reply-btn" onclick="openLineReplyModal(${JSON.stringify(r.text)})">
+          <button type="button" class="copy-reply-btn js-stage-line-reply" data-reply-idx="${idx}">
             ✍️ 填入 LINE
           </button>
         </div>
@@ -1287,7 +1388,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     insightContainer.innerHTML = `
       <!-- Summary -->
-      <div class="insight-section">
+      <div class="insight-section" style="margin-bottom:10px;">
         <div class="insight-section-title">
           <span>📌 對話重點摘要</span>
           <span class="engine-badge">${escapeHtml(insight.engine_used || "local-smart-rules")}</span>
@@ -1295,27 +1396,73 @@ document.addEventListener("DOMContentLoaded", () => {
         <div class="summary-text">${escapeHtml(summary)}</div>
       </div>
 
-      <!-- Action Items -->
-      <div class="insight-section">
-        <div class="insight-section-title">
-          <span>✅ 自動提取待辦與關鍵資訊</span>
-          <span style="font-size:11px;color:var(--text-muted);margin-left:auto;">${actionItems.length} 項</span>
-        </div>
+      <!-- Right-Panel 3 Mini-Tabs (No More Endless Vertical Scrolling) -->
+      <div class="insight-tabs-bar">
+        <button type="button" class="insight-tab-btn ${activeInsightTab === "replies" ? "active" : ""}" data-insight-tab="replies">💡 草稿 (${suggestedReplies.length})</button>
+        <button type="button" class="insight-tab-btn ${activeInsightTab === "actions" ? "active" : ""}" data-insight-tab="actions">✅ 待辦 (${pendingActions.length})</button>
+        <button type="button" class="insight-tab-btn ${activeInsightTab === "files" ? "active" : ""}" data-insight-tab="files">🛡️ 媒體 (${archivedFiles.length}/${importantFiles.length})</button>
+      </div>
+
+      <div class="insight-tab-pane" data-insight-pane="replies" style="display:${activeInsightTab === "replies" ? "block" : "none"};">
+        <div class="suggested-reply-cards">${repliesHtml}</div>
+      </div>
+
+      <div class="insight-tab-pane" data-insight-pane="actions" style="display:${activeInsightTab === "actions" ? "block" : "none"};">
         <div class="action-items-list">${actionItemsHtml}</div>
       </div>
 
-      <!-- File Inspection -->
-      <div class="insight-section">
-        <div class="insight-section-title">🛡️ 防過期檔案巡檢</div>
+      <div class="insight-tab-pane" data-insight-pane="files" style="display:${activeInsightTab === "files" ? "block" : "none"};">
         <div class="file-health-list">${filesHtml}</div>
       </div>
-
-      <!-- Suggested Replies -->
-      <div class="insight-section">
-        <div class="insight-section-title">💡 建議回覆草稿 (一鍵複製)</div>
-        <div class="suggested-reply-cards">${repliesHtml}</div>
-      </div>
     `;
+
+    // Wire mini-tabs
+    insightContainer.querySelectorAll(".insight-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeInsightTab = btn.getAttribute("data-insight-tab") || "replies";
+        insightContainer.querySelectorAll(".insight-tab-btn").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-insight-tab") === activeInsightTab);
+        });
+        insightContainer.querySelectorAll(".insight-tab-pane").forEach((p) => {
+          p.style.display = p.getAttribute("data-insight-pane") === activeInsightTab ? "block" : "none";
+        });
+      });
+    });
+
+    // Wire reliable Copy Reply & Stage-to-LINE handlers (zero inline-onclick quoting bugs)
+    insightContainer.querySelectorAll(".js-copy-reply").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.getAttribute("data-reply-idx"), 10);
+        const replyObj = suggestedReplies[idx];
+        if (replyObj && replyObj.text) {
+          window.copySuggestedReply(replyObj.text);
+        }
+      });
+    });
+    insightContainer.querySelectorAll(".js-stage-line-reply").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.getAttribute("data-reply-idx"), 10);
+        const replyObj = suggestedReplies[idx];
+        if (replyObj && replyObj.text) {
+          openLineReplyModal(replyObj.text);
+        }
+      });
+    });
+
+    // Wire Click-to-Jump from Action Items and Media Status rows
+    insightContainer.querySelectorAll(".js-jump-msg").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".js-stop-jump") || e.target.closest("input")) return;
+        const mid = el.getAttribute("data-msg-id") || "";
+        jumpToMessageInChat(mid, el.textContent || "");
+      });
+    });
+
+    // Wire 1-click Upgrade button in Media Status tab
+    const upgBtn = insightContainer.querySelector(".js-insight-upgrade-now");
+    if (upgBtn && typeof triggerUpgradeOriginals === "function") {
+      upgBtn.addEventListener("click", () => triggerUpgradeOriginals(currentChatId));
+    }
 
     // Wire action item check-off listeners
     insightContainer.querySelectorAll(".action-checkbox").forEach(chk => {
@@ -2702,6 +2849,7 @@ document.addEventListener("DOMContentLoaded", () => {
       "geminiConfirmModal",
       "lineReplyModal",
       "mediaLightboxModal",
+      "singleMsgAiModal",
       "toastContainer",
     ]);
     Array.from(document.body.children).forEach((el) => {
@@ -3189,6 +3337,10 @@ document.addEventListener("DOMContentLoaded", () => {
       openingLineMediaBusy = false;
     }
   }
+
+  window.lvOpenLineReplyWithText = (txt) => {
+    openLineReplyModal(txt || "");
+  };
 
   window.lvRefreshAfterObsDownload = () => {
     fetchStatus();

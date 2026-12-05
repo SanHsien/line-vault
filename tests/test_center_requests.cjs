@@ -305,3 +305,26 @@ test("settings_tabs.js classifies real index.html settings blocks into all 3 non
   assert.ok(bodyHtml.includes('id="toggleCloudMirrorEnabled"'));
   assert.ok(bodyHtml.includes('id="inputChatTxtFile"'));
 });
+
+test("v2.0.0 right-panel 3-tab redesign, click-to-jump, non-inline reply buttons, and OAuth AI script", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const idxHtml = fs.readFileSync(path.join(__dirname, "..", "line_vault", "static", "index.html"), "utf8");
+  const aiJs = fs.readFileSync(path.join(__dirname, "..", "line_vault", "static", "ai_assistant.js"), "utf8");
+
+  // Regression guard: never reintroduce broken inline onclick JSON.stringify quoting
+  assert.doesNotMatch(app, /onclick="copySuggestedReply\(/);
+  assert.doesNotMatch(app, /onclick="openLineReplyModal\(/);
+
+  // Event-listener wired buttons + right-panel 3 mini-tabs + click-to-jump
+  assert.match(app, /js-copy-reply/);
+  assert.match(app, /js-stage-line-reply/);
+  assert.match(app, /insight-tabs-bar/);
+  assert.match(app, /function jumpToMessageInChat\(/);
+  assert.match(app, /js-analyze-single-msg/);
+
+  // index.html loads ai_assistant.js and ai_assistant.js wires OAuth + per-message modal
+  assert.match(idxHtml, /\/ai_assistant\.js/);
+  assert.match(aiJs, /\/api\/ai\/oauth\/openrouter\/start/);
+  assert.match(aiJs, /\/api\/messages\/analyze/);
+});

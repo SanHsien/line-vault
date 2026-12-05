@@ -471,6 +471,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             return self._serve_static_file("lightbox.js", "application/javascript; charset=utf-8")
         if path in ("/settings_tabs.js", "/static/settings_tabs.js"):
             return self._serve_static_file("settings_tabs.js", "application/javascript; charset=utf-8")
+        if path in ("/ai_assistant.js", "/static/ai_assistant.js"):
+            return self._serve_static_file("ai_assistant.js", "application/javascript; charset=utf-8")
 
         # 2. API Endpoints
         if path == "/api/status":
@@ -511,6 +513,51 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/line-desktop/status":
             return self._send_json(self.desktop_actor.get_status())
+
+        if path == "/api/ai/providers":
+            from line_vault.ai_providers import list_ai_providers
+
+            return self._send_json(list_ai_providers(self.server_vault_dir, self.db.get_settings()))
+
+        if path == "/api/ai/oauth/openrouter/start":
+            from line_vault.ai_providers import start_openrouter_oauth
+
+            host_hdr = str(self.headers.get("Host") or "127.0.0.1:8765").strip()
+            return self._send_json(start_openrouter_oauth(f"http://{host_hdr}"))
+
+        if path == "/api/ai/oauth/openrouter/callback":
+            import html as _html
+
+            from line_vault.ai_providers import exchange_openrouter_oauth_code
+
+            code = query.get("code", [""])[0]
+            state = query.get("state", [""])[0]
+            res = exchange_openrouter_oauth_code(self.server_vault_dir, code, state)
+            ok = bool(res.get("success"))
+            title = "OpenRouter OAuth 授權成功" if ok else "OpenRouter OAuth 授權失敗"
+            msg = _html.escape(
+                "已完成授權並以 Windows DPAPI 加密保存，您可以關閉此視窗回到 LINE Vault。"
+                if ok
+                else str(res.get("error") or "授權失敗")
+            )
+            html_page = (
+                "<!doctype html><html lang='zh-Hant'><head><meta charset='utf-8'>"
+                f"<title>{title}</title>"
+                "<style>body{font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;"
+                "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;}"
+                ".card{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:28px 32px;max-width:440px;text-align:center;}"
+                "h2{margin-top:0;}</style></head><body><div class='card'>"
+                f"<h2>{'✅ ' if ok else '⚠️ '}{title}</h2><p>{msg}</p>"
+                "<script>try{if(window.opener){window.opener.postMessage({type:'lv_oauth_done',provider:'openrouter',ok:"
+                + ("true" if ok else "false")
+                + "}, '*');}}catch(e){}</script></div></body></html>"
+            ).encode("utf-8")
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_page)))
+            self.end_headers()
+            self.wfile.write(html_page)
+            return
 
         if path == "/api/settings":
             return self._send_json(self.db.get_public_settings())
@@ -1131,6 +1178,37 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             )
             stats = self.db.get_dashboard_stats()
             return self._send_json({"success": True, "sync_result": sync_res, "stats": stats})
+
+        # POST /api/ai/oauth/openrouter/disconnect
+        if path == "/api/ai/oauth/openrouter/disconnect":
+            from line_vault.ai_providers import clear_openrouter_oauth_key
+
+            clear_openrouter_oauth_key(self.server_vault_dir)
+            return self._send_json({"success": True, "connected": False})
+
+        # POST /api/messages/analyze
+        if path == "/api/messages/analyze":
+            from line_vault.ai_providers import analyze_single_message
+
+            body = self._read_json_body()
+            req_mid = str(body.get("message_id") or "").strip()
+            if not req_mid:
+                return self._send_error("message_id is required", status=400)
+            provider_id = str(body.get("provider") or "local_rules").strip()
+            model_name = str(body.get("model") or "").strip()
+            custom_q = str(body.get("question") or "").strip()
+            try:
+                res = analyze_single_message(
+                    self.db,
+                    self.server_vault_dir,
+                    message_id=req_mid,
+                    provider_id=provider_id,
+                    model=model_name,
+                    custom_question=custom_q,
+                )
+                return self._send_json(res)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                return self._send_json({"success": False, "error": str(exc)}, status=400)
 
         # POST /api/obs/cancel
         if path == "/api/obs/cancel":

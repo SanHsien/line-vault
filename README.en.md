@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **Windows 11 / 10 Native Pure GUI LINE Local Chat & Anti-Expiration Media Vault**  
-> Features LINE E2EE media decryption, built-in tear-free encrypted database snapshot reader and desktop window automation, permanent anti-expiration cache archiving, FTS5 full-text search, and bilingual AI chat insights with suggested replies.
+> Features LINE E2EE media decryption, automatic `.eimg` local cache decryption & in-window OBS original media archiving, built-in tear-free encrypted DB snapshot reader & desktop window automation, FTS5 full-text search, a 3-tab compact insight panel (click-to-jump highlight & auto-collapsed completed todos), and per-message AI analysis powered by **OpenRouter OAuth PKCE & local OAuth AI CLIs (Claude / Codex / Gemini)**.
 
 ---
 

@@ -1,16 +1,19 @@
 # Repository Review (Windows 11 Native)
 
 - **Review Date**: 2026-12-05
-- **Review Baseline**: `v1.10.0`
+- **Review Baseline**: `v2.0.0`
 - **Target Repository**: `SanHsien/line-vault`
 - **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
-- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL（0 open alerts）、`.eimg` 本機快取自動解密、OBS 期限內原檔自動／按需直連下載（含 E2EE `X-Talk-Meta` 與即時進度列）、內建相片燈箱與設定 3 分頁 UI 與單一最新 Release `v1.10.0` 全數通過驗證。
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL（0 open alerts）、`.eimg` 本機快取自動解密、OBS 期限內原檔自動／按需直連下載、內建相片燈箱、右側欄 3 分頁精簡重設計（待辦／媒體點擊直跳對話高亮、已完成自動收合）、建議草稿「複製回覆／填入 LINE」修復、OpenRouter OAuth PKCE＋本機 OAuth CLI 多模型單則訊息 AI 分析與單一最新 Release `v2.0.0` 全數通過驗證。
 
 ## 審查結論
 
 `line-vault` 專為 Windows 11 桌面使用者打造，提供對抗 LINE 伺服器暫存過期的本地永久備份、內建防撕裂 `.edb`／`.edb-wal` 雙讀快照解密与 `LINE.exe` 版本驗證、雙層 E2EE 原檔與下載資料夾智慧回補升級、原生 Win32 桌面視窗導覽與確認後回執發送、毫秒級全文與中文子字串檢索、AI 待辦提取與本機 Whisper 離線語音轉文字，以及選用的機敏脫敏雲端鏡像、Gemini 視覺萃取與自訂 LLM 端點。專案採 **100% 純 GUI 桌面架構**，雙擊即可開啟獨立無邊框應用程式視窗，並在預設埠被佔用時自動獨佔退避至空閒埠。
 
 本輪（2026-12-05）完成三項核心強化與缺陷根治：第一，修復 CodeQL #14／#15 多項式正規表示式（`py/polynomial-redos`）告警，將 PEM 私鑰與銀行帳號遮罩全面改為線性時間；第二，將 `SanHsien/line-desktop-mcp` 的防撕裂雙讀快照（`line_snapshot.py`）、客戶端版本校驗（`line_client_compat.py`）與純 Python Win32 `ctypes` 視窗鎖定／草稿填入／二次確認發送＋本機回執核對（`line_desktop_actor.py`）原生內建進 `line-vault`，徹底移除外部腳本子行程橋接；第三，針對「待快取備份」原檔補齊閉環，修復 `Cache/.../m/<hex>/*.eimg` 雙層目錄漏掃、`LINE\Data` 兄弟 `Cache` 解析與重同步降級覆寫問題，實作 `upgrade_pending_originals()` 與 `POST /api/upgrade-originals`，結合 LINE 內建批次全選下載與本機 `Downloads` 智慧配對，於實機金庫一次救回超過 440 筆真實原檔。
+
+- **AI 建議草稿「複製回覆」與「填入 LINE」點擊失敗**（`2026-12-05`）：原 `app.js` 採 inline `onclick="copySuggestedReply(${JSON.stringify(r.text)})"`，因 `JSON.stringify` 雙引號提前截斷 HTML 屬性且 `openLineReplyModal` 非全域函式而全面失效；已改為純事件委派（`.js-copy-reply` / `.js-stage-line-reply`）與 Clipboard fallback，並補上 Node 契約防回歸測試。
+- **右側分析欄過長、待辦／媒體無法點擊跳轉**（`2026-12-05`）：改版為「💡 草稿／✅ 待辦／🛡️ 媒體」3 分頁精簡視圖，待辦已完成項目自動收合，點擊任一待辦或媒體皆直接捲動中央對話並閃爍高亮對應氣泡；每則對話氣泡亦新增 `🧠` 單則訊息 AI 深度分析（支援 OpenRouter OAuth PKCE 與本機已 OAuth 登入之 `claude`/`codex`/`gemini` CLI）。
 
 ## 本輪實證與檢查
 
