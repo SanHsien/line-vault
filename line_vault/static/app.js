@@ -501,7 +501,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       let url = "/api/chats?";
       if (chatFilter === "monitored") url += "monitored=1&";
-      else if (chatFilter === "group" || chatFilter === "direct" || chatFilter === "community") url += `chat_type=${chatFilter}&`;
+      else if (chatFilter === "group" || chatFilter === "direct" || chatFilter === "community" || chatFilter === "official") url += `chat_type=${chatFilter}&`;
       if (chatSearchQuery) url += `q=${encodeURIComponent(chatSearchQuery)}&`;
 
       const res = await fetch(url);
@@ -538,8 +538,8 @@ document.addEventListener("DOMContentLoaded", () => {
       card.className = `chat-card ${c.chat_id === currentChatId ? "active" : ""}`;
       card.onclick = () => selectChat(c);
 
-      const typeLabel = c.chat_type === "direct" ? "個人" : (c.chat_type === "community" ? "社群" : "群組");
-      const typeIcon = c.chat_type === "direct" ? "👤" : (c.chat_type === "community" ? "🌐" : "👥");
+      const typeLabel = c.chat_type === "direct" ? "個人" : (c.chat_type === "community" ? "社群" : (c.chat_type === "official" ? "官方" : "群組"));
+      const typeIcon = c.chat_type === "direct" ? "👤" : (c.chat_type === "community" ? "🌐" : (c.chat_type === "official" ? "🏢" : "👥"));
       const monitoredHtml = c.monitored
         ? '<span class="monitored-badge">🛡️ 監控備份中</span>'
         : "";
@@ -647,9 +647,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (activeEl) activeEl.classList.add("active");
 
     // Center header
-    activeChatAvatar.textContent = chat.chat_type === "direct" ? "👤" : (chat.chat_type === "community" ? "🌐" : "👥");
+    activeChatAvatar.textContent = chat.chat_type === "direct" ? "👤" : (chat.chat_type === "community" ? "🌐" : (chat.chat_type === "official" ? "🏢" : "👥"));
     activeChatTitle.textContent = chat.chat_name;
-    const typeDesc = chat.chat_type === "direct" ? "個人對話" : (chat.chat_type === "community" ? "LINE 社群" : "多人群組");
+    const typeDesc = chat.chat_type === "direct" ? "個人對話" : (chat.chat_type === "community" ? "LINE 社群" : (chat.chat_type === "official" ? "官方帳號" : "多人群組"));
     activeChatSubtitle.textContent = `${typeDesc} • ID: ${chat.chat_id}`;
     centerMonitorToggle.disabled = false;
     centerMonitorToggle.checked = Boolean(chat.monitored);
@@ -2564,8 +2564,43 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Auto-update UI Timer
+  // Auto-update UI Timer + live background-sync change watcher
   let autoUpdateIntervalTimer = null;
+  let lastKnownSyncFingerprint = "";
+  let liveSyncWatcherTimer = null;
+
+  async function refreshUiAfterBackgroundSync() {
+    await fetchChats();
+    if (currentChatId) {
+      await loadCenterContent();
+      loadChatInsight(currentChatId);
+    }
+  }
+
+  function startLiveSyncWatcher() {
+    if (liveSyncWatcherTimer) return;
+    liveSyncWatcherTimer = setInterval(async () => {
+      try {
+        const res = await fetch("/api/status");
+        if (!res.ok) return;
+        const data = await res.json();
+        const stats = data.stats || {};
+        const syncSeq = (data.startup_sync && data.startup_sync.sync_seq) || 0;
+        const fp = `${syncSeq}|${stats.total_chats || 0}|${stats.total_messages || 0}|${stats.total_media || 0}`;
+        if (lastKnownSyncFingerprint && fp !== lastKnownSyncFingerprint) {
+          lastKnownSyncFingerprint = fp;
+          await fetchStatus();
+          await refreshUiAfterBackgroundSync();
+        } else if (!lastKnownSyncFingerprint) {
+          lastKnownSyncFingerprint = fp;
+        }
+      } catch (_e) {
+        // Ignore transient polling errors
+      }
+    }, 20000);
+  }
+  startLiveSyncWatcher();
+
   function updateAutoUpdateSchedule(enabled, intervalMin = 5) {
     if (autoUpdateIntervalTimer) {
       clearInterval(autoUpdateIntervalTimer);
@@ -2576,10 +2611,7 @@ document.addEventListener("DOMContentLoaded", () => {
       autoUpdateIntervalTimer = setInterval(async () => {
         try {
           await fetchStatus();
-          await fetchChats();
-          if (currentChatId) {
-            loadChatInsight(currentChatId);
-          }
+          await refreshUiAfterBackgroundSync();
         } catch (e) {
           // Background UI refresh error recovery
         }

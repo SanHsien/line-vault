@@ -315,14 +315,26 @@ class VaultAutoUpdater:
                 break
 
             try:
+                import datetime
+
                 reader = self._make_reader()
                 # Incremental sync already re-analyzes only the chats that received new messages.
-                reader.run_native_sync(
+                res = reader.run_native_sync(
                     self.archiver,
                     days=0,
                     analyzer=self.analyzer,
                     incremental=True,
                 )
+                prev_raw = self.get_startup_sync_status().get("sync_seq")
+                prev_seq = int(prev_raw) if isinstance(prev_raw, (int, float, str)) else 0
+                if int(res.get("messages_synced", 0)) > 0 or int(res.get("chats_synced", 0)) > 0 or int(res.get("media_archived", 0)) > 0:
+                    self._set_startup_status(
+                        sync_seq=prev_seq + 1,
+                        chats_synced=int(res.get("chats_synced", 0)),
+                        messages_synced=int(res.get("messages_synced", 0)),
+                        media_archived=int(res.get("media_archived", 0)),
+                        finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    )
             except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 continue
 
@@ -1149,7 +1161,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 safe_cache = self._resolve_safe_scan_dir(body.get("cache_dir"))
                 sync_res = self.archiver.sync_from_mcp_reader(
                     chat_name=body.get("chat_name"),
-                    days=int(body.get("days", 14)),
+                    days=int(body.get("days", 0)),
                     analyzer=self.analyzer,
                     cache_root=safe_cache,
                 )
@@ -1168,7 +1180,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/sync-mcp":
             body = self._read_json_body()
             chat_name = body.get("chat_name")
-            days = int(body.get("days", 14))
+            days = int(body.get("days", 0))
             safe_cache = self._resolve_safe_scan_dir(body.get("cache_dir"))
             sync_res = self.archiver.sync_from_mcp_reader(
                 chat_name=chat_name,

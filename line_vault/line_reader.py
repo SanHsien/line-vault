@@ -754,7 +754,30 @@ class BuiltinLineReader:
         except sqlite3.Error:
             pass
 
-        # 2b. Build square (community) map (_mid -> _name) and square chat map (_squareChatMid -> displayName)
+        # 2a. Identify Official Accounts (官方帳號) from _buddyDetail and _contact flags
+        official_mids: set[str] = set()
+        try:
+            for (bmid,) in conn.execute("SELECT _mid FROM _buddyDetail WHERE _mid IS NOT NULL AND _mid != ''").fetchall():
+                official_mids.add(str(bmid))
+        except sqlite3.Error:
+            pass
+        try:
+            ct_cols = {r[1] for r in conn.execute("PRAGMA table_info(_contact)").fetchall()}
+            conds = []
+            if "_capableBuddy" in ct_cols:
+                conds.append("_capableBuddy = 1")
+            if "_attributes" in ct_cols:
+                conds.append("(_attributes & 32) != 0")
+            if "_type" in ct_cols:
+                conds.append("_type IN (8, 9)")
+            if conds:
+                q_oa = f"SELECT _mid FROM _contact WHERE _mid IS NOT NULL AND ({' OR '.join(conds)})"
+                for (omid,) in conn.execute(q_oa).fetchall():
+                    official_mids.add(str(omid))
+        except sqlite3.Error:
+            pass
+
+        # 2b. Build square (community) map (_mid -> _name), square chat map, and square thread map
         square_names: dict[str, str] = {}
         try:
             for smid, sname in conn.execute("SELECT _mid, _name FROM _square").fetchall():
@@ -782,6 +805,17 @@ class BuiltinLineReader:
                     eff_name = c_name
                 if scmid and eff_name:
                     square_chat_names[str(scmid)] = eff_name
+        except sqlite3.Error:
+            pass
+
+        square_thread_names: dict[str, str] = {}
+        try:
+            for tmid, scmid, smid in conn.execute(
+                "SELECT _threadMid, _chatMid, _squareMid FROM _squareThread"
+            ).fetchall():
+                if tmid:
+                    parent = square_chat_names.get(str(scmid)) or square_names.get(str(smid)) or "社群討論串"
+                    square_thread_names[str(tmid)] = f"{parent}（討論串）"
         except sqlite3.Error:
             pass
 
@@ -844,17 +878,21 @@ class BuiltinLineReader:
 
         for raw_chat_id, _last_ts, _msg_cnt in active_rows:
             c_id = str(raw_chat_id)
-            # Classify chat type: community ('m' / 's'), group ('c' / 'r'), direct ('u')
-            if c_id.startswith(("m", "s")) or c_id in square_chat_names or c_id in square_names:
+            # Classify chat type: community ('m'/'s'/'t'), group ('c'/'r'), official (_buddyDetail), direct ('u')
+            if c_id.startswith(("m", "s", "t")) or c_id in square_chat_names or c_id in square_names or c_id in square_thread_names:
                 c_type = "community"
             elif c_id.startswith(("c", "r")) or c_id in group_names:
                 c_type = "group"
+            elif c_id in official_mids:
+                c_type = "official"
             elif c_id.startswith("u") or c_id in contact_names:
                 c_type = "direct"
             else:
-                c_type = "community" if c_id.startswith(("m", "s")) else ("group" if c_id.startswith(("c", "r")) else "direct")
+                c_type = "direct"
 
-            if c_id in square_chat_names:
+            if c_id in square_thread_names:
+                c_name = square_thread_names[c_id]
+            elif c_id in square_chat_names:
                 c_name = square_chat_names[c_id]
             elif c_id in square_names:
                 c_name = square_names[c_id]
