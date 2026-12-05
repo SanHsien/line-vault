@@ -923,9 +923,10 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (m.media_id) {
           // Video currently has a saved preview thumbnail: display clean thumbnail with play badge
           const innerImg = `<img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '影片')}" loading="lazy" /><span class="video-thumb-play-badge">▶</span>`;
-          mediaHtml = withinRetention
-            ? `<div class="media-preview-box"><a href="#" class="video-thumb-overlay-wrap js-open-line-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="點擊自動開啟 LINE 視窗播放此影片">${innerImg}</a></div>`
-            : `<div class="media-preview-box"><a href="/api/media/file/${m.media_id}" target="_blank" class="video-thumb-overlay-wrap" title="影片原檔已逾雲端期限，點擊檢視預覽縮圖">${innerImg}</a></div>`;
+          const openVidChatBtn = (withinRetention && msgChatIdAttr)
+            ? `<div class="media-action-row"><button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室播放或下載影片">📱 在 LINE 開啟聊天室</button></div>`
+            : "";
+          mediaHtml = `<div class="media-preview-box"><a href="/api/media/file/${m.media_id}" target="_blank" class="video-thumb-overlay-wrap" title="點擊檢視已解密還原的影片縮圖">${innerImg}</a></div>${openVidChatBtn}`;
         } else {
           const clickCls = withinRetention ? "pending-media-box clickable-line-card js-open-line-media" : "pending-media-box";
           const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
@@ -3204,13 +3205,14 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   async function openChatInLineDesktop(chatId, expectedChatName) {
+    const payload = { chat_id: chatId };
+    if (expectedChatName && String(expectedChatName).trim()) {
+      payload.expected_chat_name = String(expectedChatName).trim();
+    }
     const res = await fetch("/api/line-desktop/open-chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        expected_chat_name: expectedChatName || "",
-      }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
     if (res.ok && data.success) {

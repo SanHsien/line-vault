@@ -1066,12 +1066,16 @@ try {
                 vx, vy, vw, vh = [int(v) for v in view]
                 center_y = ry + rh // 2
                 # If bubble center is clipped above or below ChatMessageView, nudge once and re-read
-                if center_y < vy + 36 and step < 15:
-                    _wheel_in_view([vx, vy, vw, vh], 360)
-                    continue
-                if center_y > vy + vh - 36 and step < 15:
-                    _wheel_in_view([vx, vy, vw, vh], -360)
-                    continue
+                if center_y < vy + 36:
+                    if step < 15:
+                        _wheel_in_view([vx, vy, vw, vh], 360)
+                        continue
+                    break
+                if center_y > vy + vh - 36:
+                    if step < 15:
+                        _wheel_in_view([vx, vy, vw, vh], -360)
+                        continue
+                    break
                 fresh_bounds = self.assert_exact_focus(target)
                 target = LineWindowTarget(
                     hwnd=target.hwnd,
@@ -1242,7 +1246,8 @@ class BuiltinLineDesktopActor:
         cname = str(chat.get("chat_name") or "").strip()
         if not cname:
             raise LineDesktopError("CHAT_NAME_EMPTY", "聊天室名稱為空，無法定位 LINE 視窗。")
-        if expected_chat_name is not None and str(expected_chat_name).strip() != cname:
+        expected_clean = str(expected_chat_name).strip() if expected_chat_name is not None else ""
+        if expected_clean and expected_clean != cname:
             raise LineDesktopError(
                 "CHAT_IDENTITY_CHANGED",
                 "聊天室名稱已變更，請重新整理畫面確認對象後再操作。",

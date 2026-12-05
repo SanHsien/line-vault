@@ -366,20 +366,37 @@ def acquire_eimg_key(
     max_seconds: float = 12.0,
 ) -> bytes | None:
     """Acquire and DPAPI-cache the current LINE account's 16-byte AES-128-ECB `.eimg` key."""
-    probes = collect_eimg_probe_blocks(cache_root=cache_root, extra_blocks=probe_blocks)
-    if not probes:
-        return None
-
     cache_id = str(vault_dir.resolve()) if vault_dir is not None else "default"
     dpapi_path = (vault_dir / ".line_eimg_key.dpapi") if vault_dir is not None else None
+    fast_probes = [
+        bytes(b)
+        for b in (probe_blocks or [])
+        if isinstance(b, (bytes, bytearray)) and len(b) == 16 and not _is_valid_media_head(bytes(b))
+    ]
 
     with _KEY_LOCK:
-        # 1. Fast in-memory cache check
+        # 1. Fast in-memory cache check (avoid filesystem walk when caller supplied a probe block)
         mem_key = _CACHED_KEYS.get(cache_id)
+        if mem_key and fast_probes and validate_eimg_key(mem_key, fast_probes[:2]):
+            return mem_key
+
+        # 2. Fast DPAPI disk cache check before walking LINE Cache
+        if dpapi_path is not None and dpapi_path.is_file() and fast_probes:
+            try:
+                unprot = dpapi_unprotect(dpapi_path.read_bytes())
+                if unprot and len(unprot) == 16 and validate_eimg_key(unprot, fast_probes[:2]):
+                    _CACHED_KEYS[cache_id] = unprot
+                    return unprot
+            except OSError:
+                pass
+
+        probes = collect_eimg_probe_blocks(cache_root=cache_root, extra_blocks=probe_blocks)
+        if not probes:
+            return None
+
         if mem_key and validate_eimg_key(mem_key, probes[:2]):
             return mem_key
 
-        # 2. DPAPI-encrypted local disk cache check (works even when LINE.exe is closed)
         if dpapi_path is not None and dpapi_path.is_file():
             try:
                 unprot = dpapi_unprotect(dpapi_path.read_bytes())
