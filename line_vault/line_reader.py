@@ -876,6 +876,9 @@ class BuiltinLineReader:
             vault_dir=getattr(archiver, "vault_dir", None),
         )
 
+        # Phase 1: resolve and upsert ALL matching chats upfront so the sidebar shows every
+        # personal / group / community / official chat immediately before heavy message backfill.
+        resolved_chats: list[tuple[str, str, str]] = []
         for raw_chat_id, _last_ts, _msg_cnt in active_rows:
             c_id = str(raw_chat_id)
             # Classify chat type: community ('m'/'s'/'t'), group ('c'/'r'), official (_buddyDetail), direct ('u')
@@ -925,7 +928,11 @@ class BuiltinLineReader:
                     else:
                         c_name = resolved_senders[0]
                 else:
-                    c_name = f"社群_{c_id[:6]}" if c_type == "community" else (f"群組_{c_id[:6]}" if c_type == "group" else f"個人_{c_id[:6]}")
+                    c_name = (
+                        f"社群_{c_id[:6]}"
+                        if c_type == "community"
+                        else (f"群組_{c_id[:6]}" if c_type == "group" else (f"官方_{c_id[:6]}" if c_type == "official" else f"個人_{c_id[:6]}"))
+                    )
 
             if chat_name_filter and chat_name_filter.strip():
                 if chat_name_filter.strip().casefold() not in c_name.casefold():
@@ -964,6 +971,22 @@ class BuiltinLineReader:
             )
             chats_synced += 1
             synced_chat_ids.append(c_id)
+            resolved_chats.append((c_id, c_name, c_type))
+
+        # Phase 2: backfill messages & media, skipping message_ids already archived in vault.db
+        for c_id, c_name, c_type in resolved_chats:
+            existing_msg_ids: set[str] = set()
+            try:
+                with archiver.db._lock:
+                    existing_msg_ids = {
+                        str(r[0])
+                        for r in archiver.db._conn.execute(
+                            "SELECT message_id FROM messages WHERE chat_id = ?;",
+                            (c_id,),
+                        ).fetchall()
+                    }
+            except sqlite3.Error:
+                existing_msg_ids = set()
 
             if use_incremental:
                 # Incremental sync fetches every new message strictly after since_ms without a row cap
@@ -1007,15 +1030,16 @@ class BuiltinLineReader:
 
             for mid, sender_mid, created_ms, text_val, ctype_int, meta_raw, info_raw in reversed(msg_rows):
                 msg_id = f"line_{c_id[-8:]}_{mid}"
+                ts_ms = int(created_ms or now_ms)
+                if ts_ms > max_msg_ts_ms:
+                    max_msg_ts_ms = ts_ms
+                if msg_id in existing_msg_ids:
+                    continue
                 s_mid = str(sender_mid or "")
                 if not s_mid or (own_mid and s_mid == own_mid):
                     sender_name = "我"
                 else:
                     sender_name = contact_names.get(s_mid, f"成員 ({s_mid[:6]})")
-
-                ts_ms = int(created_ms or now_ms)
-                if ts_ms > max_msg_ts_ms:
-                    max_msg_ts_ms = ts_ms
                 kind = int(ctype_int or 0)
 
                 meta_obj: dict = {}
