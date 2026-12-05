@@ -168,21 +168,45 @@ def exchange_openrouter_oauth_code(
         return {"success": False, "error": f"OpenRouter OAuth 交換失敗：{exc}"}
 
 
+def _find_cli_executable(exe_name: str) -> str:
+    """Locate a local AI CLI via PATH first, then common Windows user install paths."""
+    found = shutil.which(exe_name)
+    if found:
+        return found
+    if os.name == "nt":
+        home = Path.home()
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        roaming_app = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        candidates = [
+            local_app / "agy" / "bin" / f"{exe_name}.exe",
+            home / "bin" / f"{exe_name}.cmd",
+            home / "bin" / f"{exe_name}.exe",
+            home / ".local" / "bin" / f"{exe_name}.exe",
+            roaming_app / "npm" / f"{exe_name}.cmd",
+            local_app / "Programs" / "OpenAI" / "Codex" / "bin" / f"{exe_name}.exe",
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                return str(cand)
+    return ""
+
+
 def detect_local_ai_clis() -> dict[str, dict[str, object]]:
-    """Detect locally installed OAuth-capable AI CLIs (`claude`, `codex`, `gemini`)."""
+    """Detect locally installed OAuth-capable AI CLIs (`agy`, `claude`, `codex`, `gemini`)."""
     specs = {
+        "cli_agy": ("agy", "Antigravity / agy CLI (本機 Google OAuth)"),
         "cli_claude": ("claude", "Claude Code CLI (本機 OAuth)"),
         "cli_codex": ("codex", "Codex CLI / ChatGPT (本機 OAuth)"),
         "cli_gemini": ("gemini", "Gemini CLI (本機 Google OAuth)"),
     }
     found: dict[str, dict[str, object]] = {}
     for pid, (exe_name, label) in specs.items():
-        exe_path = shutil.which(exe_name)
+        exe_path = _find_cli_executable(exe_name)
         found[pid] = {
             "id": pid,
             "label": label,
             "available": bool(exe_path),
-            "path": exe_path or "",
+            "path": exe_path,
         }
     return found
 
@@ -203,6 +227,13 @@ def list_ai_providers(vault_dir: Path, settings: dict) -> dict[str, object]:
             "connected": or_connected,
             "models": OPENROUTER_DEFAULT_MODELS,
             "default_model": str(settings.get("ai_oauth_model") or OPENROUTER_DEFAULT_MODELS[0]),
+        },
+        {
+            **clis["cli_agy"],
+            "oauth": True,
+            "connected": clis["cli_agy"]["available"],
+            "models": ["default"],
+            "default_model": "default",
         },
         {
             **clis["cli_claude"],
@@ -292,15 +323,36 @@ def _invoke_openrouter(
 def _invoke_local_cli(provider_id: str, prompt: str, model: str = "", timeout_s: int = 75) -> tuple[str, str]:
     import tempfile
 
-    if provider_id not in ("cli_claude", "cli_codex", "cli_gemini"):
+    if provider_id not in ("cli_agy", "cli_claude", "cli_codex", "cli_gemini"):
         raise ValueError(f"Unsupported CLI provider: {provider_id}")
-    exe_name = {"cli_claude": "claude", "cli_codex": "codex", "cli_gemini": "gemini"}[provider_id]
-    exe_path = shutil.which(exe_name)
+    exe_name = {
+        "cli_agy": "agy",
+        "cli_claude": "claude",
+        "cli_codex": "codex",
+        "cli_gemini": "gemini",
+    }[provider_id]
+    exe_path = _find_cli_executable(exe_name)
     if not exe_path:
         raise ValueError(f"本機未偵測到 {exe_name} CLI，請確認已安裝並完成 OAuth 登入。")
 
     tmp_out: Path | None = None
-    if provider_id == "cli_claude":
+    stdin_text: str | None = prompt
+    if provider_id == "cli_agy":
+        # Keep CLI arguments 100% static constants and pass dynamic conversation prompt via stdin
+        cmd = [
+            exe_path,
+            "--output-format",
+            "text",
+            "--input-format",
+            "text",
+            "--effort",
+            "low",
+            "--sandbox",
+            "--disable-slash-commands",
+            "--print=請依照標準輸入（stdin）中的完整指令與對話內容回覆。",
+        ]
+        stdin_text = prompt
+    elif provider_id == "cli_claude":
         cmd = [exe_path, "-p", "--output-format", "text"]
     elif provider_id == "cli_codex":
         fd, tmp_name = tempfile.mkstemp(prefix="lv_codex_", suffix=".txt")
@@ -329,7 +381,7 @@ def _invoke_local_cli(provider_id: str, prompt: str, model: str = "", timeout_s:
     try:
         proc = subprocess.run(
             cmd,
-            input=prompt,
+            input=stdin_text,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -374,7 +426,7 @@ def invoke_ai_text(
     pid = str(provider_id or "local_rules").strip()
     if pid == "openrouter_oauth":
         return _invoke_openrouter(vault_dir, prompt, model, opener=opener)
-    if pid in ("cli_claude", "cli_codex", "cli_gemini"):
+    if pid in ("cli_agy", "cli_claude", "cli_codex", "cli_gemini"):
         return _invoke_local_cli(pid, prompt, model=model)
     if pid == "custom_endpoint":
         from line_vault.analyzer import resolve_openai_chat_completions_url

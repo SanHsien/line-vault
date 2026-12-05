@@ -187,3 +187,33 @@ def test_codex_cli_passes_skip_git_repo_check_and_reads_output_file(monkeypatch:
     assert "--ephemeral" in captured["cmd"]
     assert "-m" in captured["cmd"]
     assert "gpt-5.6-sol" in captured["cmd"]
+
+
+def test_agy_cli_invokes_non_interactive_print_mode(monkeypatch: pytest.MonkeyPatch):
+    from line_vault.ai_providers import _invoke_local_cli
+
+    captured = {}
+
+    def _fake_find(name: str):
+        return "C:\\fake\\agy.exe" if name == "agy" else ""
+
+    def _fake_run(cmd, **kwargs):
+        captured["cmd"] = list(cmd)
+        captured["input"] = kwargs.get("input")
+
+        class _P:
+            returncode = 0
+            stdout = '{"analysis":"agy ok","suggested_reply":"收到！"}'
+            stderr = ""
+
+        return _P()
+
+    monkeypatch.setattr("line_vault.ai_providers._find_cli_executable", _fake_find)
+    monkeypatch.setattr("line_vault.ai_providers.subprocess.run", _fake_run)
+
+    text, engine = _invoke_local_cli("cli_agy", "測試 agy")
+    assert engine == "oauth-cli:agy"
+    assert "agy ok" in text
+    assert "--sandbox" in captured["cmd"]
+    assert "--disable-slash-commands" in captured["cmd"]
+    assert captured["input"] == "測試 agy"
