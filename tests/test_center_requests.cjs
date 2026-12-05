@@ -248,3 +248,20 @@ test("DOM extension sanitizer preserves lineReplyModal and cached_pending help o
   assert.match(app, /data-concept-action="open-line"/);
   assert.doesNotMatch(app, /點擊照片放大/);
 });
+
+test("pending thumbnails/media within 30-day retention open directly in LINE while expired items stay local", () => {
+  const fnRet = appFunction("isWithinLineRetention");
+  const now = 1_800_000_000_000;
+  const ctx = vm.createContext({
+    LINE_RETENTION_WINDOW_MS: 30 * 86400 * 1000,
+    Date: { now: () => now },
+    Number,
+  });
+  vm.runInContext(fnRet, ctx);
+  assert.equal(ctx.isWithinLineRetention(now - 5 * 86400 * 1000), true);
+  assert.equal(ctx.isWithinLineRetention(now - 29 * 86400 * 1000), true);
+  assert.equal(ctx.isWithinLineRetention(now - 31 * 86400 * 1000), false);
+  assert.equal(ctx.isWithinLineRetention(0), false);
+  assert.match(app, /js-open-line-media/);
+  assert.match(app, /\/api\/line-desktop\/open-message/);
+});

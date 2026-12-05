@@ -221,6 +221,19 @@ class _FakeDesktopBackend:
     def stage_file_in_open_dialog(self, target: LineWindowTarget, file_path: Path) -> None:
         self.calls.append(("stage_file", str(file_path.name)))
 
+    def locate_and_click_message_bubble(
+        self,
+        target: LineWindowTarget,
+        *,
+        timestamp_ms: int,
+        content_type: str,
+        file_name: str = "",
+        sender_name: str = "",
+        is_mine: bool = False,
+    ) -> dict:
+        self.calls.append(("click_msg", target.kind, content_type, file_name, is_mine))
+        return {"item_clicked": True, "steps": 1, "ymd": "2026-12-05"}
+
 
 def test_operation_lock_blocks_reentrant_access(tmp_path: Path):
     lock_file = tmp_path / ".line_operation.lock"
@@ -632,3 +645,97 @@ def test_probe_port_owner_distinguishes_foreign_from_line_vault(monkeypatch: pyt
             assert _probe_port_owner("127.0.0.1", f_port) == "foreign"
         finally:
             foreign_srv.shutdown()
+
+
+def test_open_message_in_line_supports_image_video_audio_file_and_enforces_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify clicking pending image/video/audio/file within retention opens that item in LINE; expired is refused."""
+    import time as _time
+    import urllib.error
+    import urllib.request
+
+    from line_vault.line_desktop_actor import build_message_uia_tokens
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost,::1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost,::1")
+
+    now_ms = int(_time.time() * 1000)
+    toks = build_message_uia_tokens(
+        now_ms - 3600_000,
+        "file",
+        file_name="報價單_Q4.pdf",
+        sender_name="林經理",
+        now_ms=now_ms,
+    )
+    assert "報價單_Q4.pdf" in toks["keywords"]
+    assert len(toks["time_tokens"]) >= 2
+
+    vault_dir = tmp_path / "vault_open_msg"
+    server = create_server(vault_dir=vault_dir, host="127.0.0.1", port=0, enable_auto_updater=False)
+    fake_backend = _FakeDesktopBackend()
+    server.desktop_actor.backend = fake_backend
+    server.db.upsert_chat("c_msg_1", "專案同步群", "group", monitored=True)
+
+    # Seed recent image, video, audio, file (within 30-day retention) + one 45-day-old expired image
+    for mid, ctype, fname, age_days in (
+        ("m_img_recent", "image", "photo1.jpg", 2),
+        ("m_vid_recent", "video", "clip1.mp4", 5),
+        ("m_aud_recent", "audio", "voice1.m4a", 7),
+        ("m_fil_recent", "file", "spec_v2.pdf", 10),
+        ("m_img_expired", "image", "old.jpg", 45),
+    ):
+        server.db.upsert_message(
+            message_id=mid,
+            chat_id="c_msg_1",
+            sender_id="u_bob",
+            sender_name="Bob",
+            timestamp_ms=now_ms - age_days * 86400 * 1000,
+            content_type=ctype,
+            media_status="cached_pending",
+            file_name=fname,
+        )
+
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        for mid, expected_type in (
+            ("m_img_recent", "image"),
+            ("m_vid_recent", "video"),
+            ("m_aud_recent", "audio"),
+            ("m_fil_recent", "file"),
+        ):
+            req = urllib.request.Request(
+                f"{base_url}/api/line-desktop/open-message",
+                data=json.dumps({"message_id": mid, "chat_id": "c_msg_1"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                assert data["success"] is True
+                assert data["status"] == "MESSAGE_OPENED"
+                assert data["content_type"] == expected_type
+                assert data["item_clicked"] is True
+
+        clicked_types = [c[2] for c in fake_backend.calls if c[0] == "click_msg"]
+        assert clicked_types == ["image", "video", "audio", "file"]
+
+        # Expired (>30 days) item returns HTTP 400 MEDIA_RETENTION_EXPIRED
+        req_exp = urllib.request.Request(
+            f"{base_url}/api/line-desktop/open-message",
+            data=json.dumps({"message_id": "m_img_expired", "chat_id": "c_msg_1"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as http_err:
+            urllib.request.urlopen(req_exp, timeout=5)
+        assert http_err.value.code == 400
+        err_body = json.loads(http_err.value.read().decode("utf-8"))
+        assert err_body["code"] == "MEDIA_RETENTION_EXPIRED"
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.db.close()

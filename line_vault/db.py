@@ -777,6 +777,20 @@ class VaultDB:
             res["bookmarked"] = bool(res.get("bookmarked", 0))
             return res
 
+    def get_message(self, message_id: str) -> dict | None:
+        """Return a single message row as a dict, or ``None`` when absent."""
+        if not message_id:
+            return None
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM messages WHERE message_id = ?;", (message_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            res = dict(row)
+            res["bookmarked"] = bool(res.get("bookmarked", 0))
+            return res
+
     def has_original_media(self, message_id: str) -> bool:
         """Return True when ``message_id`` already has a non-thumbnail media row in ``media_files``."""
         if not message_id:
@@ -1152,6 +1166,8 @@ class VaultDB:
                     c.chat_name,
                     m.sender_name,
                     m.timestamp_ms,
+                    m.content_type AS msg_content_type,
+                    m.media_status AS msg_media_status,
                     at.transcript_text,
                     me.extracted_json
                 FROM media_files mf

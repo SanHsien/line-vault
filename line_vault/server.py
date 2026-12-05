@@ -1,5 +1,6 @@
 """Zero-dependency HTTP server and REST API for LINE Vault built with ThreadingHTTPServer."""
 
+import contextlib
 import http.client
 import json
 import os
@@ -1147,6 +1148,48 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     chat_id=chat_id,
                     expected_chat_name=str(expected_name) if expected_name is not None else None,
                 )
+                return self._send_json(res)
+            except LineDesktopError as exc:
+                status_code = 409 if exc.code in ("LINE_BUSY", "CHAT_IDENTITY_CHANGED") else 400
+                return self._send_json(
+                    {"success": False, "code": exc.code, "error": exc.message, "details": exc.details},
+                    status=status_code,
+                )
+
+        # POST /api/line-desktop/open-message
+        if path == "/api/line-desktop/open-message":
+            from line_vault.line_reader import BuiltinLineReader
+
+            body = self._read_json_body()
+            message_id = str(body.get("message_id") or "").strip()
+            chat_id = str(body.get("chat_id") or "").strip() or None
+            if not message_id:
+                return self._send_error("message_id is required", status=400)
+            try:
+                res = self.desktop_actor.open_message(
+                    message_id=message_id,
+                    chat_id=chat_id,
+                )
+                resolved_cid = str(res.get("chat_id") or "")
+                if resolved_cid and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    archiver_ref = self.archiver
+
+                    def _bg_pickup(cid: str) -> None:
+                        for wait_s in (2.5, 7.5):
+                            time.sleep(wait_s)
+                            with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+                                BuiltinLineReader().upgrade_pending_originals(
+                                    archiver_ref,
+                                    chat_id=cid,
+                                    max_messages=120,
+                                )
+
+                    threading.Thread(
+                        target=_bg_pickup,
+                        args=(resolved_cid,),
+                        daemon=True,
+                        name="lv-open-msg-pickup",
+                    ).start()
                 return self._send_json(res)
             except LineDesktopError as exc:
                 status_code = 409 if exc.code in ("LINE_BUSY", "CHAT_IDENTITY_CHANGED") else 400

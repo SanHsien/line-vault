@@ -857,6 +857,12 @@ document.addEventListener("DOMContentLoaded", () => {
       const isMine = m.sender_name === "我";
       row.className = `message-row ${isMine ? "mine" : "others"}`;
 
+      const msgChatIdAttr = escapeHtml(m.chat_id || currentChatId || "");
+      const msgChatNameAttr = escapeHtml(m.chat_name || (currentChat ? currentChat.chat_name : "") || "");
+      const msgIdAttr = escapeHtml(m.message_id || "");
+      const isOriginalArchived = Boolean(m.media_id && m.media_status === "archived" && m.source_role !== "thumbnail");
+      const withinRetention = isWithinLineRetention(m.timestamp_ms);
+
       let mediaHtml = "";
       if (m.source_role === "sticker" || m.content_type === "sticker") {
         if (m.media_id) {
@@ -866,106 +872,152 @@ document.addEventListener("DOMContentLoaded", () => {
             </div>
           `;
         }
-      } else if (m.media_id && m.media_type === "image") {
-        const extractBtnHtml = hasGeminiApiKey
+      } else if (m.content_type === "image") {
+        const extractBtnHtml = hasGeminiApiKey && m.media_id
           ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(m.media_id)}">🧾 萃取收據／合約</button>`
           : "";
-        mediaHtml = `
-          <div class="media-preview-box">
-            <a href="/api/media/file/${m.media_id}" target="_blank" title="點擊檢視原圖">
-              <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" onerror="this.closest('.media-preview-box').style.display='none'; const fb = this.closest('.message-bubble').querySelector('.pending-media-box'); if (fb) fb.style.display='flex';" />
-            </a>
-          </div>
-          ${extractBtnHtml ? `<div class="media-action-row">${extractBtnHtml}</div>` : ""}
-          ${formatExtractionCardHtml(m.extracted_fields)}
-          <div class="pending-media-box" style="display:none;padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;align-items:center;gap:10px;">
-            <span style="font-size:22px;">🖼️</span>
-            <div style="flex:1;">
-              <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.text_content || (currentLang === "en" ? "[Photo]" : "[相片]"))}</div>
-              <div style="font-size:11px;color:var(--text-muted);">${currentLang === "en" ? "Full-res original awaiting download. Use LINE 'Photos/Videos -> Select All Download' or Vault 'Scan Cache'." : "高畫質原檔尚待本機快取。可在 LINE「照片．影片」清單全選下載，或於金庫執行「掃描快取資料夾」批次打撈。"}</div>
+        if (m.media_id) {
+          const linkHtml = isOriginalArchived
+            ? `<a href="/api/media/file/${m.media_id}" target="_blank" title="點擊檢視已永久保存的原圖">
+                <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
+              </a>`
+            : (withinRetention
+              ? `<a href="#" class="js-open-line-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="點擊自動開啟 LINE 視窗檢視此圖片原檔（載入後自動收回金庫）">
+                  <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
+                </a>`
+              : `<a href="/api/media/file/${m.media_id}" target="_blank" title="已逾 LINE 雲端期限，點擊檢視金庫保存的預覽縮圖">
+                  <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
+                </a>`);
+          mediaHtml = `
+            <div class="media-preview-box">${linkHtml}</div>
+            ${extractBtnHtml ? `<div class="media-action-row">${extractBtnHtml}</div>` : ""}
+            ${formatExtractionCardHtml(m.extracted_fields)}
+          `;
+        } else {
+          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-open-line-media" : "pending-media-box";
+          const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
+          const hintTxt = withinRetention
+            ? (currentLang === "en" ? "Click to open this photo directly in LINE" : "點擊自動開啟 LINE 視窗檢視此圖片")
+            : (currentLang === "en" ? "Cloud retention expired" : "已超過 LINE 雲端保存期限");
+          mediaHtml = `
+            <div class="${clickCls}" ${dataAttrs} style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
+              <span style="font-size:22px;">🖼️</span>
+              <div style="flex:1;">
+                <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.text_content || (currentLang === "en" ? "[Photo]" : "[相片]"))}</div>
+                <div style="font-size:11px;color:var(--text-muted);">${hintTxt}</div>
+              </div>
             </div>
-          </div>
-        `;
-      } else if (m.media_id && m.media_type === "audio") {
+          `;
+        }
+      } else if (m.content_type === "video") {
+        if (isOriginalArchived) {
+          mediaHtml = `
+            <div class="media-preview-box">
+              <video controls preload="metadata">
+                <source src="/api/media/file/${m.media_id}" type="${m.mime_type || 'video/mp4'}">
+                您的瀏覽器不支援影片播放。
+              </video>
+            </div>
+          `;
+        } else if (m.media_id) {
+          // Video currently has a saved preview thumbnail: display clean thumbnail with play badge
+          const innerImg = `<img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '影片')}" loading="lazy" /><span class="video-thumb-play-badge">▶</span>`;
+          mediaHtml = withinRetention
+            ? `<div class="media-preview-box"><a href="#" class="video-thumb-overlay-wrap js-open-line-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="點擊自動開啟 LINE 視窗播放此影片">${innerImg}</a></div>`
+            : `<div class="media-preview-box"><a href="/api/media/file/${m.media_id}" target="_blank" class="video-thumb-overlay-wrap" title="影片原檔已逾雲端期限，點擊檢視預覽縮圖">${innerImg}</a></div>`;
+        } else {
+          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-open-line-media" : "pending-media-box";
+          const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
+          const hintTxt = withinRetention
+            ? (currentLang === "en" ? "Click to open this video in LINE" : "點擊自動開啟 LINE 視窗播放此影片")
+            : (currentLang === "en" ? "Cloud retention expired" : "已超過 LINE 雲端保存期限");
+          mediaHtml = `
+            <div class="${clickCls}" ${dataAttrs} style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
+              <span style="font-size:22px;">🎬</span>
+              <div style="flex:1;">
+                <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.file_name || m.text_content || (currentLang === "en" ? "[Video]" : "[影片]"))}</div>
+                <div style="font-size:11px;color:var(--text-muted);">${hintTxt}</div>
+              </div>
+            </div>
+          `;
+        }
+      } else if (m.content_type === "audio") {
         const transcriptHtml = m.transcript_text
           ? `<div class="transcript-box">🎙️ ${escapeHtml(m.transcript_text)}</div>`
           : "";
-        mediaHtml = `
-          <div class="audio-vault-card" data-audio-media-id="${escapeHtml(m.media_id)}">
-            <div class="audio-vault-controls">
-              <audio controls preload="metadata">
-                <source src="/api/media/file/${m.media_id}" type="${m.mime_type || 'audio/wav'}">
-              </audio>
-              <button type="button" class="btn btn-sm btn-secondary btn-transcribe-audio" data-media-id="${escapeHtml(m.media_id)}">
-                🎙️ 離線轉繁中字幕
-              </button>
+        if (isOriginalArchived) {
+          mediaHtml = `
+            <div class="audio-vault-card" data-audio-media-id="${escapeHtml(m.media_id)}">
+              <div class="audio-vault-controls">
+                <audio controls preload="metadata">
+                  <source src="/api/media/file/${m.media_id}" type="${m.mime_type || 'audio/wav'}">
+                </audio>
+                <button type="button" class="btn btn-sm btn-secondary btn-transcribe-audio" data-media-id="${escapeHtml(m.media_id)}">
+                  🎙️ 離線轉繁中字幕
+                </button>
+              </div>
+              ${transcriptHtml}
+            </div>
+          `;
+        } else {
+          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-open-line-media" : "pending-media-box";
+          const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
+          const hintTxt = withinRetention
+            ? (currentLang === "en" ? "Click to play this voice message in LINE" : "點擊自動開啟 LINE 視窗播放此語音訊息")
+            : (currentLang === "en" ? "Cloud retention expired" : "已超過 LINE 雲端保存期限");
+          mediaHtml = `
+            <div class="${clickCls}" ${dataAttrs} style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
+              <span style="font-size:22px;">🎙️</span>
+              <div style="flex:1;">
+                <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.text_content || (currentLang === "en" ? "[Voice Message]" : "[語音訊息]"))}</div>
+                <div style="font-size:11px;color:var(--text-muted);">${hintTxt}</div>
+              </div>
             </div>
             ${transcriptHtml}
-          </div>
-        `;
-      } else if (m.media_id && m.media_type === "video") {
-        mediaHtml = `
-          <div class="media-preview-box">
-            <video controls preload="metadata" onerror="this.closest('.media-preview-box').style.display='none'; const fb = this.closest('.message-bubble').querySelector('.pending-media-box'); if (fb) fb.style.display='flex';">
-              <source src="/api/media/file/${m.media_id}" type="${m.mime_type || 'video/mp4'}">
-              您的瀏覽器不支援影片播放。
-            </video>
-          </div>
-          <div class="pending-media-box" style="display:none;padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;align-items:center;gap:10px;">
-            <span style="font-size:22px;">🎬</span>
-            <div style="flex:1;">
-              <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.text_content || (currentLang === "en" ? "[Video]" : "[影片]"))}</div>
-              <div style="font-size:11px;color:var(--text-muted);">${currentLang === "en" ? "Video original awaiting download. Batch download in LINE or use Vault 'Scan Cache'." : "影片原檔尚待本機快取。可在 LINE「照片．影片」清單全選下載，或於金庫執行「掃描快取資料夾」批次打撈。"}</div>
-            </div>
-          </div>
-        `;
-      } else if (m.content_type === "image" && !m.media_id) {
-        mediaHtml = `
-          <div class="pending-media-box" style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
-            <span style="font-size:22px;">🖼️</span>
-            <div style="flex:1;">
-              <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.text_content || (currentLang === "en" ? "[Photo]" : "[相片]"))}</div>
-              <div style="font-size:11px;color:var(--text-muted);">${currentLang === "en" ? "Full-res original awaiting download. Use LINE 'Photos/Videos -> Select All Download' or Vault 'Scan Cache'." : "高畫質原檔尚待本機快取。可在 LINE「照片．影片」清單全選下載，或於金庫執行「掃描快取資料夾」批次打撈。"}</div>
-            </div>
-          </div>
-        `;
-      } else if (m.content_type === "video" && !m.media_id) {
-        mediaHtml = `
-          <div class="pending-media-box" style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
-            <span style="font-size:22px;">🎬</span>
-            <div style="flex:1;">
-              <div style="font-size:12px;font-weight:600;color:var(--text-main);">${escapeHtml(m.text_content || (currentLang === "en" ? "[Video]" : "[影片]"))}</div>
-              <div style="font-size:11px;color:var(--text-muted);">${currentLang === "en" ? "Video original awaiting download. Batch download in LINE or use Vault 'Scan Cache'." : "影片原檔尚待本機快取。可在 LINE「照片．影片」清單全選下載，或於金庫執行「掃描快取資料夾」批次打撈。"}</div>
-            </div>
-          </div>
-        `;
-      } else if (m.media_id || m.file_name) {
+          `;
+        }
+      } else if (m.media_id || m.file_name || m.content_type === "file") {
         const icon = m.format_name === "pdf" ? "📄" : (m.format_name === "zip" ? "📦" : "📎");
-        const fileUrl = m.media_id ? `/api/media/file/${m.media_id}` : "#";
-        const downloadAttr = m.media_id ? `download="${escapeHtml(m.file_name || 'attachment')}"` : "";
-        const canExtractPdf = Boolean(hasGeminiApiKey && m.media_id && m.format_name === "pdf");
-        const extractBtnHtml = canExtractPdf
-          ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(m.media_id)}">🧾 萃取收據／合約</button>`
-          : "";
-        mediaHtml = `
-          <div class="file-attachment-card">
-            <span class="file-attachment-icon">${icon}</span>
-            <div class="file-attachment-info">
-              <div class="file-attachment-name">${escapeHtml(m.file_name || "附件檔案")}</div>
-              <div class="file-attachment-size">${formatBytes(m.media_size_bytes)}</div>
+        if (isOriginalArchived) {
+          const fileUrl = `/api/media/file/${m.media_id}`;
+          const downloadAttr = `download="${escapeHtml(m.file_name || 'attachment')}"`;
+          const canExtractPdf = Boolean(hasGeminiApiKey && m.format_name === "pdf");
+          const extractBtnHtml = canExtractPdf
+            ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(m.media_id)}">🧾 萃取收據／合約</button>`
+            : "";
+          mediaHtml = `
+            <div class="file-attachment-card">
+              <span class="file-attachment-icon">${icon}</span>
+              <div class="file-attachment-info">
+                <div class="file-attachment-name">${escapeHtml(m.file_name || "附件檔案")}</div>
+                <div class="file-attachment-size">${formatBytes(m.media_size_bytes)}</div>
+              </div>
+              ${extractBtnHtml}
+              <a href="${fileUrl}" ${downloadAttr} class="btn btn-sm btn-outline">下載</a>
             </div>
-            ${extractBtnHtml}
-            ${m.media_id ? `<a href="${fileUrl}" ${downloadAttr} class="btn btn-sm btn-outline">下載</a>` : ""}
-          </div>
-          ${formatExtractionCardHtml(m.extracted_fields)}
-        `;
+            ${formatExtractionCardHtml(m.extracted_fields)}
+          `;
+        } else {
+          const clickCls = withinRetention ? "file-attachment-card clickable-line-card js-open-line-media" : "file-attachment-card";
+          const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
+          const subTxt = withinRetention
+            ? (currentLang === "en" ? "Click to open in LINE" : "點擊在 LINE 開啟此檔案")
+            : (currentLang === "en" ? "Cloud retention expired" : "已超過雲端保存期限");
+          mediaHtml = `
+            <div class="${clickCls}" ${dataAttrs} title="${escapeHtml(subTxt)}">
+              <span class="file-attachment-icon">${icon}</span>
+              <div class="file-attachment-info">
+                <div class="file-attachment-name">${escapeHtml(m.file_name || m.text_content || "附件檔案")}</div>
+                <div class="file-attachment-size">${subTxt}</div>
+              </div>
+            </div>
+          `;
+        }
       }
 
-      const msgChatIdAttr = escapeHtml(m.chat_id || currentChatId || "");
-      const msgChatNameAttr = escapeHtml(m.chat_name || (currentChat ? currentChat.chat_name : "") || "");
-      const shieldBadge = m.media_status === "archived"
+      const shieldBadge = isOriginalArchived
         ? '<span class="shield-badge-archived">🛡️ 已永久防過期備份<button type="button" class="btn-help" data-help="archived_media" title="已永久保存說明">?</button></span>'
-        : (m.media_status === "cached_pending" ? `<span class="shield-badge-pending">⏳ 待快取備份<button type="button" class="btn-help" data-help="cached_pending" data-chat-id="${msgChatIdAttr}" data-chat-name="${msgChatNameAttr}" title="什麼是待快取備份？">?</button></span>` : '');
+        : "";
 
       const isBm = Boolean(m.bookmarked);
       const starIcon = isBm ? "⭐" : "☆";
@@ -1062,10 +1114,15 @@ document.addEventListener("DOMContentLoaded", () => {
     mediaList.forEach(item => {
       const card = document.createElement("div");
       card.className = "media-card";
+      const isThumbOnly = item.source_role === "thumbnail";
+      const withinRet = isWithinLineRetention(item.timestamp_ms);
 
       let thumbHtml = "";
       if (item.media_type === "image") {
-        thumbHtml = `<img src="/api/media/file/${item.media_id}" alt="${escapeHtml(item.file_name)}" loading="lazy" />`;
+        const imgTag = `<img src="/api/media/file/${item.media_id}" alt="${escapeHtml(item.file_name)}" loading="lazy" />`;
+        thumbHtml = (isThumbOnly && withinRet && item.message_id)
+          ? `<a href="#" class="js-open-line-media" data-msg-id="${escapeHtml(item.message_id)}" data-chat-id="${escapeHtml(item.chat_id || '')}" title="點擊自動開啟 LINE 視窗檢視此圖片原檔" style="display:contents;">${imgTag}</a>`
+          : imgTag;
       } else if (item.media_type === "video") {
         thumbHtml = `<span class="fallback-icon">🎬</span>`;
       } else {
@@ -1074,15 +1131,21 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       const isPdfOrImage = item.media_type === "image" || item.format_name === "pdf";
-      const extractBtnHtml = hasGeminiApiKey && isPdfOrImage
+      const extractBtnHtml = hasGeminiApiKey && isPdfOrImage && !isThumbOnly
         ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(item.media_id)}">🧾 萃取收據／合約</button>`
         : "";
-      const whisperBtnHtml = item.media_type === "audio"
+      const whisperBtnHtml = item.media_type === "audio" && !isThumbOnly
         ? `<button type="button" class="btn btn-sm btn-secondary btn-transcribe-audio" data-media-id="${escapeHtml(item.media_id)}">🎙️ 離線轉繁中字幕</button>`
         : "";
       const transcriptBlock = item.transcript_text
         ? `<div class="transcript-box">🎙️ ${escapeHtml(item.transcript_text)}</div>`
         : "";
+      const primaryActionHtml = (isThumbOnly && withinRet && item.message_id)
+        ? `<button type="button" class="btn btn-sm btn-outline js-open-line-media" data-msg-id="${escapeHtml(item.message_id)}" data-chat-id="${escapeHtml(item.chat_id || '')}" style="flex:1;text-align:center;justify-content:center;">在 LINE 開啟原檔</button>`
+        : `<a href="/api/media/file/${item.media_id}" download="${escapeHtml(item.file_name)}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;justify-content:center;">下載檔案</a>`;
+      const metaBadgeHtml = isThumbOnly
+        ? ""
+        : '<span class="shield-badge-archived">🛡️ 永久保存</span>';
 
       card.innerHTML = `
         <div class="media-card-thumb">${thumbHtml}</div>
@@ -1090,12 +1153,12 @@ document.addEventListener("DOMContentLoaded", () => {
           <div class="media-card-title" title="${escapeHtml(item.file_name)}">${escapeHtml(item.file_name)}</div>
           <div class="media-card-meta">
             <span>${formatBytes(item.size_bytes)}</span>
-            <span class="shield-badge-archived">🛡️ 永久保存</span>
+            ${metaBadgeHtml}
           </div>
           ${transcriptBlock}
           ${formatExtractionCardHtml(item.extracted_fields)}
           <div class="media-action-row">
-            <a href="/api/media/file/${item.media_id}" download="${escapeHtml(item.file_name)}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;justify-content:center;">下載檔案</a>
+            ${primaryActionHtml}
             ${whisperBtnHtml}
             ${extractBtnHtml}
           </div>
@@ -3063,6 +3126,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const LINE_RETENTION_WINDOW_MS = 30 * 86400 * 1000;
+
+  function isWithinLineRetention(timestampMs) {
+    const ts = Number(timestampMs || 0);
+    if (!Number.isFinite(ts) || ts <= 0) return false;
+    return (Date.now() - ts) <= LINE_RETENTION_WINDOW_MS;
+  }
+
   function formatFetchError(err, fallbackMsg) {
     const raw = err && err.message ? String(err.message) : String(err || fallbackMsg);
     if (/Failed to fetch|NetworkError|Load failed/i.test(raw)) {
@@ -3070,6 +3141,58 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     return raw;
   }
+
+  let openingLineMediaBusy = false;
+
+  async function openMessageInLineDesktop(messageId, chatId) {
+    if (!messageId || openingLineMediaBusy) return;
+    openingLineMediaBusy = true;
+    showToast("正在喚醒桌面版 LINE 並開啟該筆媒體...", "💬");
+    try {
+      const res = await fetch("/api/line-desktop/open-message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message_id: messageId,
+          chat_id: chatId || currentChatId || "",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "無法在 LINE 開啟該筆媒體");
+      }
+      if (data.item_clicked) {
+        showToast(`已在 LINE 開啟「${data.chat_name}」的該筆媒體，載入後將自動收進金庫永久備份`, "🛡️");
+      } else {
+        showToast(`已開啟 LINE「${data.chat_name}」（訊息較早，可於視窗內捲動點開後自動收回金庫）`, "💬");
+      }
+      // Quietly refresh center view after background auto-pickup checks run
+      setTimeout(() => {
+        fetchStatus();
+        loadCenterContent();
+      }, 3800);
+      setTimeout(() => {
+        fetchStatus();
+        loadCenterContent();
+      }, 10500);
+    } catch (err) {
+      showToast("開啟 LINE 媒體失敗：" + formatFetchError(err, "無法開啟 LINE"), "⚠️");
+    } finally {
+      openingLineMediaBusy = false;
+    }
+  }
+
+  document.addEventListener("click", (e) => {
+    const trigger = e.target.closest(".js-open-line-media");
+    if (!trigger) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const msgId = trigger.getAttribute("data-msg-id") || "";
+    const cId = trigger.getAttribute("data-chat-id") || currentChatId || "";
+    if (msgId) {
+      openMessageInLineDesktop(msgId, cId);
+    }
+  });
 
   async function openChatInLineDesktop(chatId, expectedChatName) {
     const res = await fetch("/api/line-desktop/open-chat", {
