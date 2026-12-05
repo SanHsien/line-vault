@@ -15,6 +15,7 @@
 ## 本輪實證與檢查
 
 ```text
+git rev-parse HEAD -> 22596bc (v1.7.0)
 gh repo set-default --view -> SanHsien/line-vault
 python tools\check_dependency_freshness.py -> All declared dependencies are fresh
 pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 12 docs links OK)
@@ -44,8 +45,8 @@ pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (150 pytest 
 | R-13 | P2 | **循環匯入、API 金鑰遮罩與底線分隔身分證脫敏修補**：修正 `line_vault/__init__.py` 常數前置避免分析模組循環匯入；`db.get_public_settings()` 全面隱藏設定金鑰並改以 `has_*` 布林暴露；`redactor.py` `_TW_ID_RE` 改採非英數邊界比對（修正含底線檔名漏脫敏），`transcriber.py` 補全常用簡繁對應並於本機 Ollama 請求略過環境 Proxy。（修復 commit `93035e4`，2026-12-04） |
 | R-14 | P2 | **開啟程式未啟動背景更新與缺乏增量同步水位線**：修正 `cli.py` `launch_gui()` 未帶入 `enable_auto_updater=True` 之缺口，於 `db.py`、`line_reader.py`、`server.py` 與前端加入啟動即時增量同步（依 `last_sync_timestamp_ms` 與既有 `line_%` 最高時間戳自動接軌，僅同步上次之後的新增訊息並自動刷新 GUI）。（修復 commit `f62bd06`，2026-12-04） |
 | R-15 | P1 | **啟動增量同步耗時過長與前端橫幅卡死**：修復前端 `pollStartupSyncStatus` 超過 90 秒放棄輪詢且未收起 `#globalSyncBanner` 的缺陷；將 `auto_link_cached_media_to_chats` 限定於增量變動聊天室與近期 `mtime` 快取、增量真實 DB 同步略過全目錄盲掃、`scan_and_archive_line_cache` 有專屬 bucket 時不再全盤 `rglob`，並移除 `VaultAutoUpdater` 重複重算全部 266 個聊天室洞察的迴圈。（修復 commit `3c8c93a`，2026-12-04） |
-| R-16 | P1 | **修復 CodeQL 多項式正規表示式回溯 (`py/polynomial-redos` #14、#15)**：`line_vault/redactor.py` 將 PEM 私鑰改以有界標頭搭配 `str.find("-----END ")` 單趟線性掃描，並將 `_BANK_ACCOUNT_CTX_RE`、`_EMAIL_RE`、`_KV_SECRET_RE` 改為互斥有界量詞，消除長空白與未閉合標頭之二次回溯。（2026-12-05，`v1.7.0`） |
-| R-17 | P2 | **內建移植 `line-desktop-mcp` 穩定快照、版本檢查與原生桌面互動（退役外部橋接）**：新增 `line_snapshot.py`、`line_client_compat.py` 與 `line_desktop_actor.py`，移除 `subprocess.run` 外部腳本呼叫，並修補前端 `purgeInjectedExtensionNodes` 漏列 `lineReplyModal` 導致對話框遭誤刪的問題。（2026-12-05，`v1.7.0`） |
-| R-18 | P1 | **修復雙層 E2EE 快取原檔漏掃、重同步降級覆寫與待快取半套體驗**：修正 `Cache/<acct>/<sha1(chat_id)>/m/<hex>/*.eimg` 雙層目錄掃描與 `LINE\Data` 兄弟 `Cache` 路徑解析；於 `db.py` 保護已歸檔 `archived` 原檔不被後續重同步降級為 `pending`／`cached_pending`，並在原檔到位時自動淘汰舊 `thumbnail` 列（保留同訊息多筆 `original` 附件）；新增 `upgrade_pending_originals()`、`POST /api/upgrade-originals` 與「⚡ 補齊原檔」一鍵批次下載智慧配對。（2026-12-05，`v1.7.0`） |
+| R-16 | P1 | **修復 CodeQL 多項式正規表示式回溯 (`py/polynomial-redos` #14、#15)**：`line_vault/redactor.py` 將 PEM 私鑰改以有界標頭搭配 `str.find("-----END ")` 單趟線性掃描，並將 `_BANK_ACCOUNT_CTX_RE`、`_EMAIL_RE`、`_KV_SECRET_RE` 改為互斥有界量詞，消除長空白與未閉合標頭之二次回溯。（修復 commit `22596bc`，2026-12-05） |
+| R-17 | P2 | **內建移植 `line-desktop-mcp` 穩定快照、版本檢查與原生桌面互動（退役外部橋接）**：新增 `line_snapshot.py`、`line_client_compat.py` 與 `line_desktop_actor.py`，移除 `subprocess.run` 外部腳本呼叫，並修補前端 `purgeInjectedExtensionNodes` 漏列 `lineReplyModal` 導致對話框遭誤刪的問題。（修復 commit `22596bc`，2026-12-05） |
+| R-18 | P1 | **修復雙層 E2EE 快取原檔漏掃、重同步降級覆寫與待快取半套體驗**：修正 `Cache/<acct>/<sha1(chat_id)>/m/<hex>/*.eimg` 雙層目錄掃描與 `LINE\Data` 兄弟 `Cache` 路徑解析；於 `db.py` 保護已歸檔 `archived` 原檔不被後續重同步降級為 `pending`／`cached_pending`，並在原檔到位時自動淘汰舊 `thumbnail` 列（保留同訊息多筆 `original` 附件）；新增 `upgrade_pending_originals()`、`POST /api/upgrade-originals` 與「⚡ 補齊原檔」一鍵批次下載智慧配對。（修復 commit `22596bc`，2026-12-05） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。
