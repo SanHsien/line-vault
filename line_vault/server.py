@@ -1121,6 +1121,42 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             stats = self.db.get_dashboard_stats()
             return self._send_json({"success": True, "sync_result": sync_res, "stats": stats})
 
+        # POST /api/media/download-original
+        if path == "/api/media/download-original":
+            from line_vault.obs_downloader import download_and_archive_obs_media
+
+            body = self._read_json_body()
+            message_id = str(body.get("message_id") or "").strip()
+            chat_id = str(body.get("chat_id") or "").strip()
+            if not message_id:
+                return self._send_error("message_id is required", status=400)
+            msg = self.db.get_message(message_id) if hasattr(self.db, "get_message") else None
+            if not msg:
+                return self._send_error("Message not found", status=404)
+            resolved_cid = chat_id or str(msg.get("chat_id") or "")
+            res = download_and_archive_obs_media(
+                self.archiver,
+                message_id=message_id,
+                chat_id=resolved_cid,
+                content_type=str(msg.get("content_type") or "image"),
+                file_name=str(msg.get("file_name") or ""),
+                key_material=body.get("key_material") or None,
+            )
+            st = res.get("status")
+            if st in ("archived", "already_archived"):
+                stats = self.db.get_dashboard_stats()
+                return self._send_json({"success": True, **res, "stats": stats})
+            code_map = {
+                "no_session": (503, "找不到執行中的 LINE 桌面版工作階段，請確認 LINE 已登入開啟。"),
+                "expired": (410, "此媒體在 LINE 雲端已過期（超過 14–30 天保存期限），無法再下載原檔。"),
+                "auth_error": (401, "LINE 工作階段權杖已更新或失效，請在 LINE 視窗隨意切換聊天室後重試。"),
+                "rate_limited": (429, "LINE 伺服器暫時限流，請稍候再試。"),
+                "too_large": (413, "檔案超過單檔下載上限（128 MB）。"),
+                "unsupported_id": (400, "此訊息非 LINE 原始訊息編號（如純文字匯入），無法從雲端下載。"),
+            }
+            http_code, err_msg = code_map.get(str(st), (502, f"下載原檔失敗（{st}）"))
+            return self._send_json({"success": False, "error": err_msg, **res}, status=http_code)
+
         # POST /api/upgrade-originals
         if path == "/api/upgrade-originals":
             from line_vault.line_reader import BuiltinLineReader

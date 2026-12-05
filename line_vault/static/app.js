@@ -883,11 +883,14 @@ document.addEventListener("DOMContentLoaded", () => {
           const linkHtml = `<a href="/api/media/file/${m.media_id}" target="_blank" title="${imgTitle}">
               <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
             </a>`;
-          const openLineBtnHtml = (!isOriginalArchived && withinRetention && msgChatIdAttr)
-            ? `<button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室批次下載高畫質原檔">📱 在 LINE 開啟聊天室</button>`
+          const downloadObsBtnHtml = (!isOriginalArchived && withinRetention && msgIdAttr)
+            ? `<button type="button" class="btn btn-sm btn-accent js-download-obs-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="直接透過本機 LINE 工作階段下載高畫質原圖進金庫">⬇️ 下載高畫質原圖</button>`
             : "";
-          const actionRowHtml = (extractBtnHtml || openLineBtnHtml)
-            ? `<div class="media-action-row">${openLineBtnHtml}${extractBtnHtml}</div>`
+          const openLineBtnHtml = (!isOriginalArchived && withinRetention && msgChatIdAttr)
+            ? `<button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室">📱 在 LINE 開啟</button>`
+            : "";
+          const actionRowHtml = (downloadObsBtnHtml || extractBtnHtml || openLineBtnHtml)
+            ? `<div class="media-action-row">${downloadObsBtnHtml}${openLineBtnHtml}${extractBtnHtml}</div>`
             : "";
           mediaHtml = `
             <div class="media-preview-box">${linkHtml}</div>
@@ -895,10 +898,10 @@ document.addEventListener("DOMContentLoaded", () => {
             ${formatExtractionCardHtml(m.extracted_fields)}
           `;
         } else {
-          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-open-line-media" : "pending-media-box";
+          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-download-obs-media" : "pending-media-box";
           const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
           const hintTxt = withinRetention
-            ? (currentLang === "en" ? "Click to open this photo directly in LINE" : "點擊自動開啟 LINE 視窗檢視此圖片")
+            ? (currentLang === "en" ? "Click to download original photo directly into vault" : "點擊直接下載高畫質原圖至金庫")
             : (currentLang === "en" ? "Cloud retention expired" : "已超過 LINE 雲端保存期限");
           mediaHtml = `
             <div class="${clickCls}" ${dataAttrs} style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
@@ -923,15 +926,15 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (m.media_id) {
           // Video currently has a saved preview thumbnail: display clean thumbnail with play badge
           const innerImg = `<img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '影片')}" loading="lazy" /><span class="video-thumb-play-badge">▶</span>`;
-          const openVidChatBtn = (withinRetention && msgChatIdAttr)
-            ? `<div class="media-action-row"><button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室播放或下載影片">📱 在 LINE 開啟聊天室</button></div>`
+          const vidActions = (withinRetention && msgIdAttr)
+            ? `<div class="media-action-row"><button type="button" class="btn btn-sm btn-accent js-download-obs-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="直接透過本機 LINE 工作階段下載完整 MP4 影片並播放">⬇️ 下載完整影片</button><button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室">📱 在 LINE 開啟</button></div>`
             : "";
-          mediaHtml = `<div class="media-preview-box"><a href="/api/media/file/${m.media_id}" target="_blank" class="video-thumb-overlay-wrap" title="點擊檢視已解密還原的影片縮圖">${innerImg}</a></div>${openVidChatBtn}`;
+          mediaHtml = `<div class="media-preview-box"><a href="/api/media/file/${m.media_id}" target="_blank" class="video-thumb-overlay-wrap" title="點擊檢視已解密還原的影片縮圖">${innerImg}</a></div>${vidActions}`;
         } else {
-          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-open-line-media" : "pending-media-box";
+          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-download-obs-media" : "pending-media-box";
           const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
           const hintTxt = withinRetention
-            ? (currentLang === "en" ? "Click to open this video in LINE" : "點擊自動開啟 LINE 視窗播放此影片")
+            ? (currentLang === "en" ? "Click to download original video directly" : "點擊直接下載完整影片並播放")
             : (currentLang === "en" ? "Cloud retention expired" : "已超過 LINE 雲端保存期限");
           mediaHtml = `
             <div class="${clickCls}" ${dataAttrs} style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
@@ -962,10 +965,10 @@ document.addEventListener("DOMContentLoaded", () => {
             </div>
           `;
         } else {
-          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-open-line-media" : "pending-media-box";
+          const clickCls = withinRetention ? "pending-media-box clickable-line-card js-download-obs-media" : "pending-media-box";
           const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
           const hintTxt = withinRetention
-            ? (currentLang === "en" ? "Click to play this voice message in LINE" : "點擊自動開啟 LINE 視窗播放此語音訊息")
+            ? (currentLang === "en" ? "Click to download and play this voice message" : "點擊直接下載語音原檔並播放")
             : (currentLang === "en" ? "Cloud retention expired" : "已超過 LINE 雲端保存期限");
           mediaHtml = `
             <div class="${clickCls}" ${dataAttrs} style="padding:10px 14px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px dashed var(--border-color);margin-top:6px;display:flex;align-items:center;gap:10px;">
@@ -1000,11 +1003,11 @@ document.addEventListener("DOMContentLoaded", () => {
             ${formatExtractionCardHtml(m.extracted_fields)}
           `;
         } else {
-          const clickCls = withinRetention ? "file-attachment-card clickable-line-card js-open-line-media" : "file-attachment-card";
+          const clickCls = withinRetention ? "file-attachment-card clickable-line-card js-download-obs-media" : "file-attachment-card";
           const dataAttrs = withinRetention ? `data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}"` : "";
           const subTxt = withinRetention
-            ? (currentLang === "en" ? "Click to open in LINE" : "點擊在 LINE 開啟此檔案")
-            : (currentLang === "en" ? "Cloud retention expired" : "已超過雲端保存期限");
+            ? (currentLang === "en" ? "Click to download original file directly" : "點擊直接下載原檔至金庫")
+            : (currentLang === "en" ? "Cloud retention expired" : "已超過 LINE 雲端保存期限");
           mediaHtml = `
             <div class="${clickCls}" ${dataAttrs} title="${escapeHtml(subTxt)}">
               <span class="file-attachment-icon">${icon}</span>
@@ -1140,8 +1143,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const transcriptBlock = item.transcript_text
         ? `<div class="transcript-box">🎙️ ${escapeHtml(item.transcript_text)}</div>`
         : "";
-      const primaryActionHtml = (isThumbOnly && withinRet && item.chat_id)
-        ? `<button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${escapeHtml(item.chat_id || '')}" style="flex:1;text-align:center;justify-content:center;">📱 在 LINE 開啟聊天室</button>`
+      const primaryActionHtml = (isThumbOnly && withinRet && item.message_id)
+        ? `<button type="button" class="btn btn-sm btn-accent js-download-obs-media" data-msg-id="${escapeHtml(item.message_id)}" data-chat-id="${escapeHtml(item.chat_id || '')}" style="flex:1;text-align:center;justify-content:center;">⬇️ 下載高畫質原檔</button>`
         : `<a href="/api/media/file/${item.media_id}" download="${escapeHtml(item.file_name)}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;justify-content:center;">下載檔案</a>`;
       const metaBadgeHtml = isThumbOnly
         ? ""
@@ -1871,6 +1874,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (chkAutoImages) chkAutoImages.checked = !!cfg.auto_download_images;
         if (chkAutoVideos) chkAutoVideos.checked = !!cfg.auto_download_videos;
         if (chkAutoFiles) chkAutoFiles.checked = !!cfg.auto_download_files;
+        const chkObsAutoDownload = document.getElementById("chkObsAutoDownload");
+        if (chkObsAutoDownload) chkObsAutoDownload.checked = cfg.obs_auto_download_enabled !== false;
         if (toggleAutoSyncOnStartup) toggleAutoSyncOnStartup.checked = cfg.auto_sync_on_startup !== false;
         if (toggleAutoUpdate) toggleAutoUpdate.checked = !!cfg.auto_update_enabled;
         if (inputAutoUpdateInterval) inputAutoUpdateInterval.value = cfg.auto_update_interval_minutes || 5;
@@ -1923,6 +1928,8 @@ document.addEventListener("DOMContentLoaded", () => {
   if (chkAutoImages) chkAutoImages.addEventListener("change", (e) => saveSettings({ auto_download_images: e.target.checked }));
   if (chkAutoVideos) chkAutoVideos.addEventListener("change", (e) => saveSettings({ auto_download_videos: e.target.checked }));
   if (chkAutoFiles) chkAutoFiles.addEventListener("change", (e) => saveSettings({ auto_download_files: e.target.checked }));
+  const chkObsAutoDownload = document.getElementById("chkObsAutoDownload");
+  if (chkObsAutoDownload) chkObsAutoDownload.addEventListener("change", (e) => saveSettings({ obs_auto_download_enabled: e.target.checked }));
   if (inputMediaStorageDir) inputMediaStorageDir.addEventListener("change", (e) => saveSettings({ media_storage_dir: e.target.value.trim() }));
   if (inputLineDownloadDir) inputLineDownloadDir.addEventListener("change", (e) => saveSettings({ line_download_dir: e.target.value.trim() }));
   if (selectMediaSubfolderMode) {
@@ -3182,7 +3189,48 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  async function downloadOriginalMediaFromObs(messageId, chatId, btnEl) {
+    const origText = btnEl && btnEl.tagName === "BUTTON" ? btnEl.textContent : "";
+    if (btnEl && btnEl.tagName === "BUTTON") {
+      btnEl.disabled = true;
+      btnEl.textContent = "⏳ 下載原檔中...";
+    }
+    try {
+      const res = await fetch("/api/media/download-original", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message_id: messageId, chat_id: chatId || currentChatId || "" }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast("已下載完整原檔並永久歸檔至金庫", "✅");
+        await fetchStatus();
+        await loadCenterContent();
+      } else {
+        showToast(data.error || "無法下載原檔", "⚠️");
+      }
+    } catch (err) {
+      showToast("下載原檔失敗：" + formatFetchError(err, "請稍候再試"), "⚠️");
+    } finally {
+      if (btnEl && btnEl.tagName === "BUTTON" && btnEl.isConnected) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+    }
+  }
+
   document.addEventListener("click", (e) => {
+    const dlObsBtn = e.target.closest(".js-download-obs-media");
+    if (dlObsBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const msgId = dlObsBtn.getAttribute("data-msg-id") || "";
+      const cId = dlObsBtn.getAttribute("data-chat-id") || currentChatId || "";
+      if (msgId) {
+        downloadOriginalMediaFromObs(msgId, cId, dlObsBtn);
+      }
+      return;
+    }
     const openChatBtn = e.target.closest(".js-open-chat-in-line");
     if (openChatBtn) {
       e.preventDefault();

@@ -1617,7 +1617,28 @@ class BuiltinLineReader:
                         consumed_dl_paths.add(os.path.normcase(str(matched_dl)))
                         from_download_dir += 1
 
-            upgraded_total = from_edb_path + from_e2ee_cache + from_download_dir
+            from_obs = 0
+            obs_stopped_reason = ""
+            settings_now = archiver.db.get_settings() if hasattr(archiver, "db") and archiver.db else {}
+            if settings_now.get("obs_auto_download_enabled", True) and not os.environ.get("PYTEST_CURRENT_TEST"):
+                from line_vault.obs_downloader import batch_download_pending_obs_media
+
+                km_by_vault_mid: dict[str, str] = {}
+                for (cid_k, raw_k), (_mo_k, io_k) in edb_meta_map.items():
+                    km_v = io_k.get("keyMaterial")
+                    if km_v:
+                        km_by_vault_mid[f"line_{cid_k[-8:]}_{raw_k}"] = str(km_v)
+                obs_res = batch_download_pending_obs_media(
+                    archiver,
+                    chat_id=chat_id,
+                    max_items=min(60, max(10, int(max_messages))),
+                    delay_s=0.35,
+                    key_material_map=km_by_vault_mid,
+                )
+                from_obs = int(obs_res.get("downloaded") or 0)
+                obs_stopped_reason = str(obs_res.get("stopped_reason") or "")
+
+            upgraded_total = from_edb_path + from_e2ee_cache + from_download_dir + from_obs
             remaining = len(archiver.db.list_pending_media_messages(chat_id=chat_id))
             return {
                 "status": "ok",
@@ -1626,6 +1647,8 @@ class BuiltinLineReader:
                 "from_edb_path": from_edb_path,
                 "from_e2ee_cache": from_e2ee_cache,
                 "from_download_dir": from_download_dir,
+                "from_obs": from_obs,
+                "obs_stopped_reason": obs_stopped_reason,
                 "remaining_pending": remaining,
             }
         finally:
