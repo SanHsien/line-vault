@@ -15,7 +15,7 @@
 ## 本輪實證與檢查
 
 ```text
-git rev-parse HEAD -> 2e23f72 (v1.8.0)
+git rev-parse HEAD -> 9e81a7b (v1.8.1)
 gh repo set-default --view -> SanHsien/line-vault
 python tools\check_dependency_freshness.py -> All declared dependencies are fresh
 pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 12 docs links OK)
@@ -51,6 +51,6 @@ gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alert
 | R-18 | P1 | **修復雙層 E2EE 快取原檔漏掃、重同步降級覆寫與待快取半套體驗**：修正 `Cache/<acct>/<sha1(chat_id)>/m/<hex>/*.eimg` 雙層目錄掃描與 `LINE\Data` 兄弟 `Cache` 路徑解析；於 `db.py` 保護已歸檔 `archived` 原檔不被後續重同步降級為 `pending`／`cached_pending`，並在原檔到位時自動淘汰舊 `thumbnail` 列（保留同訊息多筆 `original` 附件）；新增 `upgrade_pending_originals()`、`POST /api/upgrade-originals` 與「⚡ 補齊原檔」一鍵批次下載智慧配對。（修復 commit `22596bc`，2026-12-05） |
 | R-19 | P1 | **修復背景節流自殺導致視窗失聯、225% 高 DPI 點擊偏移與資料夾對話框 `-Sta` 缺失**：移除 `cli.py` 在背景視窗節流 180 秒後誤殺伺服器的計時器，改以固定候選埠序列 `(8765, 18765, 18766, 18767)` 取代隨機 `port=0`；於 `Win32LineBackend` 啟用 Per-Monitor V2 DPI 感知、依 `GetDpiForWindow / 96` 動態縮放座標，並補上最小化還原穩定等待與背景行程前景解鎖；於 `/api/pick-folder` 加入 `-Sta`、`TopMost` 置頂視窗與 120 秒逾時，並讓待快取徽章攜帶所屬 `chat_id`。（修復 commit `de7b1b7`，2026-12-05） |
 | R-20 | P2 | **縮圖優先乾淨介面＋期限內點擊直開 LINE 對應訊息（圖片／影片／聲音／檔案）並於背景自動收回原檔**：前端預設先乾淨呈現縮圖與附件卡片（移除冗餘待快取問號徽章，並修正影片縮圖先前被誤當一般圖片顯示之問題）；新增 `POST /api/line-desktop/open-message` 與 UIA `ChatMessageView -> LcListView` 日期／時間／類型／檔名捲動定位點擊器，30 天保存期限內點選自動喚醒 LINE 開啟該則媒體並排程背景自動升級原檔。（修復 commit `2e23f72`，2026-12-05） |
-| R-21 | P1 | **根治 `.eimg` 縮圖無法顯示與 LINE 聊天室切換失準（方案 B）**：實證 LINE 桌面版 `.eimg` 快取採每帳號專屬 16-byte AES-128-ECB + PKCS#7 加密（此前未解密而被 `_serve_media_file` 替換為 `1x1` 透明 PNG）；新增 `eimg_crypto.py` 純 Python 自動探測器（`< 0.4s` 定位＋多首塊交叉驗證＋Windows DPAPI 本機加密快取），於同步與 `/api/media/file/<id>` 即時解密並原子原地自癒既有上萬張舊縮圖，並將 `select_chat_in_main_window` 升級為 UIA 精準定位切換。（2026-12-05，`v1.8.1`） |
+| R-21 | P1 | **根治 `.eimg` 縮圖無法顯示與 LINE 聊天室切換失準（方案 B）**：實證 LINE 桌面版 `.eimg` 快取採每帳號專屬 16-byte AES-128-ECB + PKCS#7 加密（此前未解密而被 `_serve_media_file` 替換為 `1x1` 透明 PNG）；新增 `eimg_crypto.py` 純 Python 自動探測器（`< 0.4s` 定位＋多首塊交叉驗證＋Windows DPAPI 本機加密快取），於同步與 `/api/media/file/<id>` 即時解密並原子原地自癒既有上萬張舊縮圖，並將 `select_chat_in_main_window` 升級為 UIA 精準定位切換。（修復 commit `9e81a7b`，2026-12-05） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。
