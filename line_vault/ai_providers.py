@@ -37,6 +37,14 @@ OPENROUTER_DEFAULT_MODELS = [
     "deepseek/deepseek-chat",
 ]
 
+_ALLOWED_CODEX_MODELS: dict[str, str] = {
+    "gpt-5.6-sol": "gpt-5.6-sol",
+    "gpt-5.4": "gpt-5.4",
+    "gpt-5.2": "gpt-5.2",
+    "o3": "o3",
+    "o4-mini": "o4-mini",
+}
+
 _PKCE_LOCK = threading.Lock()
 _PENDING_PKCE: dict[str, tuple[str, float]] = {}  # state -> (code_verifier, created_at)
 _PKCE_TTL_S = 600.0
@@ -298,9 +306,7 @@ def _invoke_local_cli(provider_id: str, prompt: str, model: str = "", timeout_s:
         fd, tmp_name = tempfile.mkstemp(prefix="lv_codex_", suffix=".txt")
         os.close(fd)
         tmp_out = Path(tmp_name)
-        eff_model = (model or "").strip()
-        if not eff_model or eff_model == "default":
-            eff_model = "gpt-5.6-sol"
+        eff_model = _ALLOWED_CODEX_MODELS.get((model or "").strip(), "gpt-5.6-sol")
         cmd = [
             exe_path,
             "exec",
