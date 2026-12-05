@@ -15,6 +15,7 @@
 - **AI 建議草稿「複製回覆」與「填入 LINE」點擊失敗**（`2026-12-05`）：原 `app.js` 採 inline `onclick="copySuggestedReply(${JSON.stringify(r.text)})"`，因 `JSON.stringify` 雙引號提前截斷 HTML 屬性且 `openLineReplyModal` 非全域函式而全面失效；已改為純事件委派（`.js-copy-reply` / `.js-stage-line-reply`）與 Clipboard fallback，並補上 Node 契約防回歸測試。
 - **右側分析欄過長、待辦／媒體無法點擊跳轉**（`2026-12-05`）：改版為「💡 草稿／✅ 待辦／🛡️ 媒體」3 分頁精簡視圖，待辦已完成項目自動收合，點擊任一待辦或媒體皆直接捲動中央對話並閃爍高亮對應氣泡；每則對話氣泡亦新增 `🧠` 單則訊息 AI 深度分析（支援 OpenRouter OAuth PKCE 與本機已 OAuth 登入之 `claude`/`codex`/`gemini` CLI）。
 - **Codex CLI 非 git 目錄執行失敗 & 填入 LINE 搜尋未切類別誤貼現有聊天室**（`2026-12-05`）：`ai_providers.py` 為 `codex exec` 補上 `--skip-git-repo-check --sandbox read-only --ephemeral -m gpt-5.6-sol -o <tmp>` 與逾時處理；`line_desktop_actor.py` 搜尋前自動切回「聊天」主頁與「全部」類別分頁、修正搜尋列高度門檻（44px）、移除找不到時的盲點固定座標，並強制核對右側對話標題確實切換至目標聊天室才允許貼上（否則安全中止）。
+- **點圖片未顯示內建相片燈箱**（`2026-12-05`）：`styles.css:77` 的防瀏覽器外掛 CSS 規則 `body > *:not(.modal-overlay)... { display: none !important }` 把 `.lv-lightbox-overlay` 強制隱藏；已將 `.lv-lightbox-overlay` 列入白名單並讓燈箱同時掛載 `modal-overlay` 類別，且以真實瀏覽器實測點擊圖片驗證燈箱全螢幕顯示。
 
 ## 本輪實證與檢查
 

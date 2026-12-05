@@ -74,7 +74,7 @@ body {
 }
 
 /* Block third-party browser extension DOM injections (e.g. AI reader ads) */
-body > *:not(.app-header):not(.main-layout):not(.modal-overlay):not(.toast-container):not(script) {
+body > *:not(.app-header):not(.main-layout):not(.modal-overlay):not(.lv-lightbox-overlay):not(.toast-container):not(script) {
   display: none !important;
   visibility: hidden !important;
   opacity: 0 !important;

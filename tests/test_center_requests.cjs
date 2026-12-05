@@ -327,4 +327,8 @@ test("v2.0.0 right-panel 3-tab redesign, click-to-jump, non-inline reply buttons
   assert.match(idxHtml, /\/ai_assistant\.js/);
   assert.match(aiJs, /\/api\/ai\/oauth\/openrouter\/start/);
   assert.match(aiJs, /\/api\/messages\/analyze/);
+
+  // Regression guard: styles.css body > * extension blocker must never hide .lv-lightbox-overlay
+  const css = fs.readFileSync(path.join(__dirname, "..", "line_vault", "static", "styles.css"), "utf8");
+  assert.match(css, /:not\(\.lv-lightbox-overlay\)/);
 });

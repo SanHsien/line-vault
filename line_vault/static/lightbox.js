@@ -11,7 +11,7 @@
     if (modal) return modal;
     modal = document.createElement("div");
     modal.id = "mediaLightboxModal";
-    modal.className = "lv-lightbox-overlay";
+    modal.className = "modal-overlay lv-lightbox-overlay";
     modal.style.display = "none";
     modal.innerHTML = `
       <div class="lv-lightbox-toolbar">
