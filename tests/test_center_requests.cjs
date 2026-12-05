@@ -265,3 +265,43 @@ test("pending thumbnails/media within 30-day retention open directly in LINE whi
   assert.match(app, /js-open-line-media/);
   assert.match(app, /\/api\/line-desktop\/open-message/);
 });
+
+test("settings_tabs.js classifies real index.html settings blocks into all 3 non-empty tabs", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const tabsJs = fs.readFileSync(path.join(__dirname, "..", "line_vault", "static", "settings_tabs.js"), "utf8");
+  const idxHtml = fs.readFileSync(path.join(__dirname, "..", "line_vault", "static", "index.html"), "utf8");
+  // Extract classifySettingsChild function
+  const start = tabsJs.indexOf("function classifySettingsChild(");
+  assert.notEqual(start, -1);
+  let depth = 0, bodyStart = tabsJs.indexOf("{", start), end = -1;
+  for (let i = bodyStart; i < tabsJs.length; i++) {
+    if (tabsJs[i] === "{") depth++;
+    else if (tabsJs[i] === "}" && --depth === 0) { end = i + 1; break; }
+  }
+  const fnSrc = tabsJs.slice(start, end);
+  const ctx = vm.createContext({});
+  vm.runInContext(fnSrc, ctx);
+
+  // Extract settingsModal modal-body HTML
+  const smIdx = idxHtml.indexOf('id="settingsModal"');
+  const mbStart = idxHtml.indexOf('<div class="modal-body">', smIdx);
+  const hmIdx = idxHtml.indexOf('id="helpModal"', mbStart);
+  const bodyHtml = idxHtml.slice(mbStart, hmIdx);
+
+  // Check key real blocks from index.html map to sync, ai, and cloud
+  const makeEl = (html, cls = "") => ({
+    nodeType: 1,
+    innerHTML: html,
+    textContent: html.replace(/<[^>]+>/g, " "),
+    classList: { contains: (c) => cls.split(" ").includes(c) },
+  });
+  assert.equal(ctx.classifySettingsChild(makeEl('id="chkObsAutoDownload"')), "sync");
+  assert.equal(ctx.classifySettingsChild(makeEl('id="selectWhisperModel"')), "ai");
+  assert.equal(ctx.classifySettingsChild(makeEl('id="selectLlmMode"')), "ai");
+  assert.equal(ctx.classifySettingsChild(makeEl('id="inputGeminiApiKey"')), "ai");
+  assert.equal(ctx.classifySettingsChild(makeEl('id="toggleCloudMirrorEnabled"')), "cloud");
+  assert.equal(ctx.classifySettingsChild(makeEl('id="inputChatTxtFile"', "settings-import-section")), "cloud");
+  assert.ok(bodyHtml.includes('id="toggleCloudMirrorEnabled"'));
+  assert.ok(bodyHtml.includes('id="inputChatTxtFile"'));
+});

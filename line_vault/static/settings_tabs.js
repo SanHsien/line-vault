@@ -20,13 +20,12 @@
       return "ai";
     }
     if (
-      html.includes("chkCloudMirrorEnabled") ||
-      html.includes("btnOpenVaultFolder") ||
-      html.includes("btnResetDemoData") ||
-      html.includes("aboutVersion") ||
-      text.includes("雲端鏡像") ||
-      text.includes("關於 LINE Vault") ||
-      text.includes("外部雲端")
+      html.includes("toggleCloudMirrorEnabled") ||
+      html.includes("selectCloudMirrorMode") ||
+      html.includes("inputChatTxtFile") ||
+      el.classList.contains("settings-import-section") ||
+      text.includes("雲端外送鏡像") ||
+      text.includes("匯入 LINE 文字對話紀錄")
     ) {
       return "cloud";
     }
@@ -63,7 +62,7 @@
     bar.innerHTML = `
       <button type="button" class="settings-tab-btn active" data-settings-tab="sync">⚙️ 同步與媒體</button>
       <button type="button" class="settings-tab-btn" data-settings-tab="ai">🧠 AI 與語音</button>
-      <button type="button" class="settings-tab-btn" data-settings-tab="cloud">☁️ 雲端與系統</button>
+      <button type="button" class="settings-tab-btn" data-settings-tab="cloud">☁️ 雲端與匯入</button>
     `;
     bar.addEventListener("click", (e) => {
       const btn = e.target.closest(".settings-tab-btn");
