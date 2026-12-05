@@ -607,3 +607,28 @@ def test_pending_original_upgrade_from_two_level_e2ee_cache_and_download_folder(
     assert all(m["media_status"] == "archived" for m in msgs_resynced)
     assert all(m["source_role"] == "original" for m in msgs_resynced)
     db.close()
+
+
+def test_probe_port_owner_distinguishes_foreign_from_line_vault(monkeypatch: pytest.MonkeyPatch):
+    """When another app occupies 8765 returning 404, _probe_port_owner reports 'foreign' so cli binds 18765."""
+    import http.server
+    import socketserver
+
+    from line_vault.cli import _probe_port_owner
+
+    class _ForeignHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    with socketserver.TCPServer(("127.0.0.1", 0), _ForeignHandler) as foreign_srv:
+        f_port = foreign_srv.server_address[1]
+        t = threading.Thread(target=foreign_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            assert _probe_port_owner("127.0.0.1", f_port) == "foreign"
+        finally:
+            foreign_srv.shutdown()

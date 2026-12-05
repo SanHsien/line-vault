@@ -961,9 +961,11 @@ document.addEventListener("DOMContentLoaded", () => {
         `;
       }
 
+      const msgChatIdAttr = escapeHtml(m.chat_id || currentChatId || "");
+      const msgChatNameAttr = escapeHtml(m.chat_name || (currentChat ? currentChat.chat_name : "") || "");
       const shieldBadge = m.media_status === "archived"
         ? '<span class="shield-badge-archived">🛡️ 已永久防過期備份<button type="button" class="btn-help" data-help="archived_media" title="已永久保存說明">?</button></span>'
-        : (m.media_status === "cached_pending" ? '<span class="shield-badge-pending">⏳ 待快取備份<button type="button" class="btn-help" data-help="cached_pending" title="什麼是待快取備份？">?</button></span>' : '');
+        : (m.media_status === "cached_pending" ? `<span class="shield-badge-pending">⏳ 待快取備份<button type="button" class="btn-help" data-help="cached_pending" data-chat-id="${msgChatIdAttr}" data-chat-name="${msgChatNameAttr}" title="什麼是待快取備份？">?</button></span>` : '');
 
       const isBm = Boolean(m.bookmarked);
       const starIcon = isBm ? "⭐" : "☆";
@@ -2985,6 +2987,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  let activeConceptContext = { chatId: "", chatName: "" };
+
   // Delegate all clicks on .btn-help elements across document
   document.addEventListener("click", (e) => {
     const helpBtn = e.target.closest(".btn-help");
@@ -2993,6 +2997,10 @@ document.addEventListener("DOMContentLoaded", () => {
     e.stopPropagation();
     const topic = helpBtn.getAttribute("data-help");
     if (topic) {
+      activeConceptContext = {
+        chatId: helpBtn.getAttribute("data-chat-id") || currentChatId || "",
+        chatName: helpBtn.getAttribute("data-chat-name") || (currentChat ? currentChat.chat_name : "") || "",
+      };
       openConceptHelp(topic);
     }
   });
@@ -3055,9 +3063,35 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function formatFetchError(err, fallbackMsg) {
+    const raw = err && err.message ? String(err.message) : String(err || fallbackMsg);
+    if (/Failed to fetch|NetworkError|Load failed/i.test(raw)) {
+      return "與本機背景服務連線中斷，請重新點開一次 LINE-Vault-win64.exe 視窗即可恢復連線";
+    }
+    return raw;
+  }
+
+  async function openChatInLineDesktop(chatId, expectedChatName) {
+    const res = await fetch("/api/line-desktop/open-chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        expected_chat_name: expectedChatName || "",
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(`已在桌面版 LINE 開啟「${data.chat_name}」`, "💬");
+      return true;
+    }
+    throw new Error(data.error || "無法開啟 LINE 視窗");
+  }
+
   async function runUpgradeOriginals(opts) {
     const options = opts || {};
     const pickFolderFirst = Boolean(options.pickFolderFirst);
+    const explicitChatId = String(options.chatId || "");
     const scopeToCurrentChat = Boolean(options.scopeToCurrentChat);
     try {
       if (pickFolderFirst) {
@@ -3068,14 +3102,15 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         const pickData = await resPick.json();
         if (!pickData.selected_path) {
-          return;
+          showToast("未選擇資料夾，已取消本次指定目錄補齊", "ℹ️");
+          return false;
         }
         if (inputLineDownloadDir) inputLineDownloadDir.value = pickData.selected_path;
         await saveSettings({ line_download_dir: pickData.selected_path });
       }
 
       if (btnUpgradeOriginals) btnUpgradeOriginals.disabled = true;
-      const targetChatId = scopeToCurrentChat && currentChatId ? currentChatId : "";
+      const targetChatId = explicitChatId || (scopeToCurrentChat && currentChatId ? currentChatId : "");
       const cacheDir = inputLineDataDir ? inputLineDataDir.value.trim() : "";
       const res = await fetch("/api/upgrade-originals", {
         method: "POST",
@@ -3105,8 +3140,10 @@ document.addEventListener("DOMContentLoaded", () => {
           "ℹ️"
         );
       }
+      return true;
     } catch (err) {
-      showToast("補齊原檔失敗: " + err.message, "❌");
+      showToast("補齊原檔失敗：" + formatFetchError(err, "原檔掃描失敗"), "❌");
+      return false;
     } finally {
       if (btnUpgradeOriginals) btnUpgradeOriginals.disabled = !currentChatId;
     }
@@ -3123,28 +3160,54 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!actionBtn) return;
     e.preventDefault();
     const act = actionBtn.getAttribute("data-concept-action");
+    const targetChatId = activeConceptContext.chatId || currentChatId || "";
+    const targetChatName = activeConceptContext.chatName || (currentChat ? currentChat.chat_name : "") || "";
     if (act === "open-line") {
-      if (!currentChatId || !currentChat) {
-        showToast("請先在左側點選一個聊天室，即可直接喚醒對應 LINE 視窗", "⚠️");
+      if (!targetChatId) {
+        showToast("請先在左側點選一個聊天室，再點擊「在 LINE 開啟此聊天室」", "⚠️");
         return;
       }
-      closeConceptHelp();
-      if (btnOpenInLine) btnOpenInLine.click();
-    } else if (act === "upgrade-now") {
+      const origLabel = actionBtn.textContent;
       actionBtn.disabled = true;
+      actionBtn.textContent = "⏳ 正在喚醒桌面版 LINE...";
       try {
-        await runUpgradeOriginals({ pickFolderFirst: false, scopeToCurrentChat: Boolean(currentChatId) });
+        await openChatInLineDesktop(targetChatId, targetChatName);
         closeConceptHelp();
+      } catch (err) {
+        showToast("無法開啟 LINE 視窗：" + formatFetchError(err, "開啟失敗"), "⚠️");
       } finally {
         actionBtn.disabled = false;
+        actionBtn.textContent = origLabel;
+      }
+    } else if (act === "upgrade-now") {
+      const origLabel = actionBtn.textContent;
+      actionBtn.disabled = true;
+      actionBtn.textContent = "⏳ 正在掃描快取與下載區...";
+      try {
+        const ok = await runUpgradeOriginals({
+          pickFolderFirst: false,
+          chatId: targetChatId,
+          scopeToCurrentChat: Boolean(targetChatId),
+        });
+        if (ok) closeConceptHelp();
+      } finally {
+        actionBtn.disabled = false;
+        actionBtn.textContent = origLabel;
       }
     } else if (act === "pick-and-upgrade") {
+      const origLabel = actionBtn.textContent;
       actionBtn.disabled = true;
+      actionBtn.textContent = "⏳ 請在彈出視窗選擇資料夾...";
       try {
-        await runUpgradeOriginals({ pickFolderFirst: true, scopeToCurrentChat: Boolean(currentChatId) });
-        closeConceptHelp();
+        const ok = await runUpgradeOriginals({
+          pickFolderFirst: true,
+          chatId: targetChatId,
+          scopeToCurrentChat: Boolean(targetChatId),
+        });
+        if (ok) closeConceptHelp();
       } finally {
         actionBtn.disabled = false;
+        actionBtn.textContent = origLabel;
       }
     }
   });
@@ -3154,24 +3217,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!currentChatId || !currentChat) return;
       btnOpenInLine.disabled = true;
       try {
-        const res = await fetch("/api/line-desktop/open-chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: currentChatId,
-            expected_chat_name: currentChat.chat_name,
-          }),
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          showToast(`已在桌面版 LINE 開啟「${data.chat_name}」`, "💬");
-        } else {
-          showToast(data.error || "無法開啟 LINE 視窗", "⚠️");
-        }
+        await openChatInLineDesktop(currentChatId, currentChat.chat_name);
       } catch (err) {
-        showToast("開啟 LINE 視窗失敗: " + err.message, "❌");
+        showToast("連線錯誤：" + formatFetchError(err, "無法開啟 LINE 視窗"), "❌");
       } finally {
-        btnOpenInLine.disabled = !currentChatId;
+        btnOpenInLine.disabled = false;
       }
     });
   }

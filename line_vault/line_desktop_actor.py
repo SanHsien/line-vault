@@ -46,6 +46,7 @@ _VK_BACK = 0x08
 _VK_RETURN = 0x0D
 _VK_SHIFT = 0x10
 _VK_CONTROL = 0x11
+_VK_MENU = 0x12
 _VK_ESCAPE = 0x1B
 _VK_DELETE = 0x2E
 _VK_A = 0x41
@@ -155,6 +156,13 @@ class Win32LineBackend:
         u32 = ct.WinDLL("user32", use_last_error=True)
         k32 = ct.WinDLL("kernel32", use_last_error=True)
 
+        # Opt into Per-Monitor V2 DPI awareness so GetWindowRect, WindowFromPoint, and SetCursorPos
+        # share physical pixel coordinates with Qt6 LINE.exe on scaled Windows 11 displays.
+        with contextlib.suppress(AttributeError, OSError):
+            u32.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
+        with contextlib.suppress(AttributeError, OSError):
+            u32.SetProcessDPIAware()
+
         u32.IsWindowVisible.argtypes = [wt.HWND]
         u32.IsWindowVisible.restype = wt.BOOL
         u32.IsWindowEnabled.argtypes = [wt.HWND]
@@ -167,6 +175,10 @@ class Win32LineBackend:
         u32.SetForegroundWindow.restype = wt.BOOL
         u32.BringWindowToTop.argtypes = [wt.HWND]
         u32.BringWindowToTop.restype = wt.BOOL
+        u32.SwitchToThisWindow.argtypes = [wt.HWND, wt.BOOL]
+        u32.SwitchToThisWindow.restype = None
+        u32.keybd_event.argtypes = [ct.c_ubyte, ct.c_ubyte, wt.DWORD, ct.c_size_t]
+        u32.keybd_event.restype = None
         u32.GetForegroundWindow.argtypes = []
         u32.GetForegroundWindow.restype = wt.HWND
         u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
@@ -179,6 +191,9 @@ class Win32LineBackend:
         u32.GetWindowTextW.restype = ct.c_int
         u32.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
         u32.GetWindowRect.restype = wt.BOOL
+        with contextlib.suppress(AttributeError):
+            u32.GetDpiForWindow.argtypes = [wt.HWND]
+            u32.GetDpiForWindow.restype = wt.UINT
         u32.WindowFromPoint.argtypes = [wt.POINT]
         u32.WindowFromPoint.restype = wt.HWND
         u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
@@ -238,6 +253,17 @@ class Win32LineBackend:
         buf = ct.create_unicode_buffer(512)
         n = self._u32.GetWindowTextW(hwnd, buf, 512)
         return buf.value if n > 0 else ""
+
+    def _window_dpi_scale(self, hwnd: int) -> float:
+        """Return the window's physical-to-logical DPI factor (e.g. ``2.25`` at 216 DPI)."""
+        if self._u32 is not None and hasattr(self._u32, "GetDpiForWindow"):
+            try:
+                dpi = int(self._u32.GetDpiForWindow(hwnd) or 96)
+                if 72 <= dpi <= 480:
+                    return dpi / 96.0
+            except (OSError, ValueError):
+                pass
+        return 1.0
 
     def _window_bounds(self, hwnd: int) -> WindowBounds:
         from ctypes import wintypes as wt
@@ -303,26 +329,49 @@ class Win32LineBackend:
                 "LINE_MODAL_OPEN",
                 "LINE 目前開啟了對話框或鎖定視窗，請先關閉彈窗後再試。",
             )
-        if self._u32.IsIconic(hwnd):
+        was_minimized = bool(self._u32.IsIconic(hwnd))
+        if was_minimized:
             self._u32.ShowWindow(hwnd, _SW_RESTORE)
-            time.sleep(self.delay_short_s)
+            restore_deadline = time.monotonic() + 2.0
+            last_rect = None
+            while time.monotonic() < restore_deadline:
+                if not self._u32.IsIconic(hwnd):
+                    try:
+                        cur_rect = self._window_bounds(hwnd)
+                    except LineDesktopError:
+                        cur_rect = None
+                    if cur_rect and cur_rect.w >= 360 and cur_rect.h >= 420:
+                        if last_rect == cur_rect:
+                            break
+                        last_rect = cur_rect
+                time.sleep(0.08)
             if self._u32.IsIconic(hwnd):
                 raise LineDesktopError("LINE_RESTORE_FAILED", "無法從最小化狀態還原 LINE 視窗。")
 
         fg_hwnd = self._u32.GetForegroundWindow()
         cur_tid = self._k32.GetCurrentThreadId()
         fg_tid = self._u32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
-        attached = False
+        target_tid = self._u32.GetWindowThreadProcessId(hwnd, None)
+        attached_fg = False
+        attached_tgt = False
         if fg_tid and fg_tid != cur_tid:
-            attached = bool(self._u32.AttachThreadInput(cur_tid, fg_tid, True))
+            attached_fg = bool(self._u32.AttachThreadInput(cur_tid, fg_tid, True))
+        if target_tid and target_tid not in (cur_tid, fg_tid):
+            attached_tgt = bool(self._u32.AttachThreadInput(cur_tid, target_tid, True))
         try:
+            # Unlock Windows 11 foreground lock when called from a background local HTTP server process
+            self._u32.keybd_event(_VK_MENU, 0, 0x0001, 0)
             self._u32.BringWindowToTop(hwnd)
             self._u32.SetForegroundWindow(hwnd)
+            self._u32.SwitchToThisWindow(hwnd, True)
+            self._u32.keybd_event(_VK_MENU, 0, 0x0001 | _KEYEVENTF_KEYUP, 0)
         finally:
-            if attached:
+            if attached_tgt:
+                self._u32.AttachThreadInput(cur_tid, target_tid, False)
+            if attached_fg:
                 self._u32.AttachThreadInput(cur_tid, fg_tid, False)
 
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline:
             active = int(self._u32.GetForegroundWindow() or 0)
             if active == hwnd and self._window_pid(active) == expected_pid:
@@ -330,7 +379,7 @@ class Win32LineBackend:
             time.sleep(0.05)
         raise LineDesktopError(
             "LINE_FOCUS_UNAVAILABLE",
-            "無法將焦點切換至 LINE 視窗（請確認 LINE 主視窗已開啟且未最小化至系統匣）。",
+            "無法將焦點切換至 LINE 視窗（若 LINE 縮在右下角系統匣，請先點開一次 LINE 主視窗）。",
         )
 
     def assert_exact_focus(self, target: LineWindowTarget) -> WindowBounds:
@@ -588,11 +637,21 @@ class Win32LineBackend:
                         self._write_clipboard_text(saved_text)
 
     def select_chat_in_main_window(self, main_target: LineWindowTarget, chat_name: str) -> LineWindowTarget:
-        """Select ``chat_name`` from the verified main LINE window search box."""
+        """Select ``chat_name`` from the verified main LINE window search box (DPI-scaled)."""
+        scale = self._window_dpi_scale(main_target.hwnd)
+        rail_x = max(16, int(round(31 * scale)))
+        rail_y = max(48, int(round(98 * scale)))
+        search_x = max(80, int(round(196 * scale)))
+        search_y = max(48, int(round(82 * scale)))
+        first_result_x = max(80, int(round(196 * scale)))
+        first_result_y = max(90, int(round(142 * scale)))
+
         with self.preserved_clipboard() as set_clip:
-            # Click left chat navigation rail icon (ported from windows-line-automation.js selectChat)
-            self.guarded_click(main_target, 30, 110)
+            # Click left chat navigation rail icon, focus search box, paste chat_name, and click first result
+            self.guarded_click(main_target, rail_x, rail_y)
             time.sleep(self.delay_mid_s)
+            self.guarded_click(main_target, search_x, search_y)
+            time.sleep(self.delay_short_s)
             self.guarded_chord(main_target, (_VK_CONTROL, _VK_SHIFT), _VK_F)
             time.sleep(self.delay_short_s)
             set_clip(chat_name)
@@ -603,7 +662,7 @@ class Win32LineBackend:
             time.sleep(self.delay_mid_s)
             self.guarded_chord(main_target, (), _VK_RETURN)
             time.sleep(self.delay_short_s)
-            self.guarded_click(main_target, 200, 140)
+            self.guarded_click(main_target, first_result_x, first_result_y)
             time.sleep(self.delay_mid_s)
         fresh = self.assert_exact_focus(main_target)
         return LineWindowTarget(
@@ -619,8 +678,9 @@ class Win32LineBackend:
     def stage_composer_text(self, target: LineWindowTarget, message: str) -> None:
         """Focus the chat composer, clear prior draft, and paste ``message`` line-by-line without Return."""
         bounds = self.assert_exact_focus(target)
+        scale = self._window_dpi_scale(target.hwnd)
         composer_x = (bounds.w * 3) // 4 if target.kind == "main" else bounds.w // 2
-        composer_y = bounds.h - 90
+        composer_y = max(60, bounds.h - int(round(82 * scale)))
         with self.preserved_clipboard() as set_clip:
             self.guarded_click(target, composer_x, composer_y)
             time.sleep(self.delay_short_s)

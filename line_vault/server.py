@@ -850,22 +850,33 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 selected_path = str(self.server_vault_dir)
             elif not selected_path and sys.platform == "win32":
                 try:
-                    # Pure hardcoded PowerShell script without any user-controlled parameters
+                    # Pure hardcoded STA WinForms script with a TopMost owner so the dialog never hides behind --app
                     ps_script = (
+                        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                         "Add-Type -AssemblyName System.Windows.Forms; "
+                        "[System.Windows.Forms.Application]::EnableVisualStyles(); "
+                        "$owner = New-Object System.Windows.Forms.Form; "
+                        "$owner.TopMost = $true; "
+                        "$owner.StartPosition = 'CenterScreen'; "
+                        "$owner.Width = 1; $owner.Height = 1; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; "
+                        "$owner.Show(); $owner.Activate(); "
                         "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
-                        "$f.Description = '請選擇 LINE Vault 媒體保存目錄'; "
+                        "$f.Description = '請選擇資料夾'; "
                         "$f.ShowNewFolderButton = $true; "
-                        "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
-                        "Write-Output $f.SelectedPath "
-                        "}"
+                        "try { "
+                        "  if ($f.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { "
+                        "    Write-Output $f.SelectedPath "
+                        "  } "
+                        "} finally { $owner.Close(); $owner.Dispose() }"
                     )
                     proc = subprocess.run(
-                        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                        ["powershell", "-NoProfile", "-Sta", "-NonInteractive", "-Command", ps_script],
                         capture_output=True,
                         text=True,
                         encoding="utf-8",
-                        timeout=15,
+                        errors="replace",
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        timeout=120,
                         check=False,
                     )
                     out = proc.stdout.strip()
