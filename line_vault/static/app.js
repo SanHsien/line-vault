@@ -877,20 +877,21 @@ document.addEventListener("DOMContentLoaded", () => {
           ? `<button type="button" class="btn btn-sm btn-outline btn-gemini-extract" data-media-id="${escapeHtml(m.media_id)}">🧾 萃取收據／合約</button>`
           : "";
         if (m.media_id) {
-          const linkHtml = isOriginalArchived
-            ? `<a href="/api/media/file/${m.media_id}" target="_blank" title="點擊檢視已永久保存的原圖">
-                <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
-              </a>`
-            : (withinRetention
-              ? `<a href="#" class="js-open-line-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="點擊自動開啟 LINE 視窗檢視此圖片原檔（載入後自動收回金庫）">
-                  <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
-                </a>`
-              : `<a href="/api/media/file/${m.media_id}" target="_blank" title="已逾 LINE 雲端期限，點擊檢視金庫保存的預覽縮圖">
-                  <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
-                </a>`);
+          const imgTitle = isOriginalArchived
+            ? "點擊檢視已永久保存的原圖"
+            : "點擊檢視已解密還原的縮圖";
+          const linkHtml = `<a href="/api/media/file/${m.media_id}" target="_blank" title="${imgTitle}">
+              <img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '相片')}" loading="lazy" />
+            </a>`;
+          const openLineBtnHtml = (!isOriginalArchived && withinRetention && msgChatIdAttr)
+            ? `<button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室批次下載高畫質原檔">📱 在 LINE 開啟聊天室</button>`
+            : "";
+          const actionRowHtml = (extractBtnHtml || openLineBtnHtml)
+            ? `<div class="media-action-row">${openLineBtnHtml}${extractBtnHtml}</div>`
+            : "";
           mediaHtml = `
             <div class="media-preview-box">${linkHtml}</div>
-            ${extractBtnHtml ? `<div class="media-action-row">${extractBtnHtml}</div>` : ""}
+            ${actionRowHtml}
             ${formatExtractionCardHtml(m.extracted_fields)}
           `;
         } else {
@@ -1120,9 +1121,7 @@ document.addEventListener("DOMContentLoaded", () => {
       let thumbHtml = "";
       if (item.media_type === "image") {
         const imgTag = `<img src="/api/media/file/${item.media_id}" alt="${escapeHtml(item.file_name)}" loading="lazy" />`;
-        thumbHtml = (isThumbOnly && withinRet && item.message_id)
-          ? `<a href="#" class="js-open-line-media" data-msg-id="${escapeHtml(item.message_id)}" data-chat-id="${escapeHtml(item.chat_id || '')}" title="點擊自動開啟 LINE 視窗檢視此圖片原檔" style="display:contents;">${imgTag}</a>`
-          : imgTag;
+        thumbHtml = `<a href="/api/media/file/${item.media_id}" target="_blank" title="${isThumbOnly ? "點擊檢視已解密還原的縮圖" : "點擊檢視永久保存的原圖"}" style="display:contents;">${imgTag}</a>`;
       } else if (item.media_type === "video") {
         thumbHtml = `<span class="fallback-icon">🎬</span>`;
       } else {
@@ -1140,8 +1139,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const transcriptBlock = item.transcript_text
         ? `<div class="transcript-box">🎙️ ${escapeHtml(item.transcript_text)}</div>`
         : "";
-      const primaryActionHtml = (isThumbOnly && withinRet && item.message_id)
-        ? `<button type="button" class="btn btn-sm btn-outline js-open-line-media" data-msg-id="${escapeHtml(item.message_id)}" data-chat-id="${escapeHtml(item.chat_id || '')}" style="flex:1;text-align:center;justify-content:center;">在 LINE 開啟原檔</button>`
+      const primaryActionHtml = (isThumbOnly && withinRet && item.chat_id)
+        ? `<button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${escapeHtml(item.chat_id || '')}" style="flex:1;text-align:center;justify-content:center;">📱 在 LINE 開啟聊天室</button>`
         : `<a href="/api/media/file/${item.media_id}" download="${escapeHtml(item.file_name)}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;justify-content:center;">下載檔案</a>`;
       const metaBadgeHtml = isThumbOnly
         ? ""
@@ -3183,6 +3182,16 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   document.addEventListener("click", (e) => {
+    const openChatBtn = e.target.closest(".js-open-chat-in-line");
+    if (openChatBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cId = openChatBtn.getAttribute("data-chat-id") || currentChatId || "";
+      if (cId) {
+        openChatInLineDesktop(cId, "");
+      }
+      return;
+    }
     const trigger = e.target.closest(".js-open-line-media");
     if (!trigger) return;
     e.preventDefault();

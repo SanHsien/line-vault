@@ -703,33 +703,114 @@ class Win32LineBackend:
                         self._write_clipboard_text(saved_text)
 
     def select_chat_in_main_window(self, main_target: LineWindowTarget, chat_name: str) -> LineWindowTarget:
-        """Select ``chat_name`` from the verified main LINE window search box (DPI-scaled)."""
+        """Select ``chat_name`` from the verified main LINE window using UIA coordinates (with DPI fallback)."""
+        fresh_init = self.assert_exact_focus(main_target)
+
+        def _uia_inspect_chat_panel(target_name: str) -> dict:
+            ps = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$win = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([int64]$env:LV_HWND))
+if (-not $win) { Write-Output '{"ok":false}'; exit 0 }
+$target = [string]$env:LV_CHAT
+$out = @{ ok = $true; already_open = $false; search_rect = $null; match_rect = $null }
+$cmp = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "ChatMessagePanel")))
+if ($cmp) {
+  $btns = $cmp.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "LcButton")))
+  foreach ($b in $btns) {
+    $bn = [string]$b.Current.Name
+    if ($bn -and $target -and ($bn.StartsWith($target) -or $bn.Contains($target))) {
+      $out.already_open = $true
+      break
+    }
+  }
+}
+$mcp = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "MainChatPanel")))
+if ($mcp) {
+  $ed = $mcp.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
+  if ($ed) {
+    $er = $ed.Current.BoundingRectangle
+    if ($er.Width -gt 20 -and $er.Height -gt 10) {
+      $out.search_rect = @([int]$er.X, [int]$er.Y, [int]$er.Width, [int]$er.Height)
+    }
+  }
+  $lv = $mcp.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "LcListView")))
+  if ($lv) {
+    $lvr = $lv.Current.BoundingRectangle
+    $kids = $lv.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($k in $kids) {
+      $kr = $k.Current.BoundingRectangle
+      if ($kr.Height -lt 90 -or $kr.Y -lt $lvr.Y -or ($kr.Y + $kr.Height) -gt ($lvr.Y + $lvr.Height + 20)) { continue }
+      $kn = [string]$k.Current.Name
+      if ($kn -and $target -and $kn.Contains($target)) {
+        $out.match_rect = @([int]$kr.X, [int]$kr.Y, [int]$kr.Width, [int]$kr.Height)
+        break
+      }
+    }
+  }
+}
+$out | ConvertTo-Json -Compress
+"""
+            env = os.environ.copy()
+            env["LV_HWND"] = str(main_target.hwnd)
+            env["LV_CHAT"] = chat_name
+            try:
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-Sta", "-Command", ps],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=8,
+                    env=env,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                return json.loads((proc.stdout or "").strip() or "{}")
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return {}
+
+        info = _uia_inspect_chat_panel(chat_name)
+        if info.get("already_open"):
+            return LineWindowTarget(
+                hwnd=main_target.hwnd,
+                pid=main_target.pid,
+                title=main_target.title,
+                class_name=main_target.class_name,
+                kind=main_target.kind,
+                bounds=fresh_init,
+                minimized=False,
+            )
+
         scale = self._window_dpi_scale(main_target.hwnd)
-        rail_x = max(16, int(round(31 * scale)))
-        rail_y = max(48, int(round(98 * scale)))
-        search_x = max(80, int(round(196 * scale)))
-        search_y = max(48, int(round(82 * scale)))
-        first_result_x = max(80, int(round(196 * scale)))
-        first_result_y = max(90, int(round(142 * scale)))
+        s_rect = info.get("search_rect")
+        if isinstance(s_rect, list) and len(s_rect) == 4:
+            search_x = max(20, (s_rect[0] + s_rect[2] // 2) - fresh_init.x)
+            search_y = max(20, (s_rect[1] + s_rect[3] // 2) - fresh_init.y)
+        else:
+            search_x = max(80, int(round(196 * scale)))
+            search_y = max(48, int(round(82 * scale)))
 
         with self.preserved_clipboard() as set_clip:
-            # Click left chat navigation rail icon, focus search box, paste chat_name, and click first result
-            self.guarded_click(main_target, rail_x, rail_y)
-            time.sleep(self.delay_mid_s)
             self.guarded_click(main_target, search_x, search_y)
-            time.sleep(self.delay_short_s)
-            self.guarded_chord(main_target, (_VK_CONTROL, _VK_SHIFT), _VK_F)
             time.sleep(self.delay_short_s)
             set_clip(chat_name)
             self.guarded_chord(main_target, (_VK_CONTROL,), _VK_A)
             self.guarded_chord(main_target, (), _VK_DELETE)
             time.sleep(self.delay_short_s)
             self.guarded_chord(main_target, (_VK_CONTROL,), _VK_V)
+            time.sleep(max(self.delay_mid_s, 0.35))
+
+            after = _uia_inspect_chat_panel(chat_name)
+            m_rect = after.get("match_rect")
+            if isinstance(m_rect, list) and len(m_rect) == 4:
+                click_x = max(20, (m_rect[0] + m_rect[2] // 2) - fresh_init.x)
+                click_y = max(40, (m_rect[1] + m_rect[3] // 2) - fresh_init.y)
+            else:
+                click_x = max(80, int(round(196 * scale)))
+                click_y = max(90, int(round(165 * scale)))
+            self.guarded_click(main_target, click_x, click_y)
             time.sleep(self.delay_mid_s)
-            self.guarded_chord(main_target, (), _VK_RETURN)
-            time.sleep(self.delay_short_s)
-            self.guarded_click(main_target, first_result_x, first_result_y)
-            time.sleep(self.delay_mid_s)
+
         fresh = self.assert_exact_focus(main_target)
         return LineWindowTarget(
             hwnd=main_target.hwnd,
