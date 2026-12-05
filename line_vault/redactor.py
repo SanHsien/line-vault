@@ -24,10 +24,9 @@ _KV_SECRET_RE = re.compile(
 _URL_QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:key|api_key|token|access_token|sig|signature)=)([^&\s#]+)"
 )
-_EMAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*"
-    r"@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}(?![A-Za-z0-9_-])"
-)
+_EMAIL_LOCAL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
+_EMAIL_DOMAIN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-")
+_EMAIL_ALPHA_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 _TW_ID_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z](?:[1289]|[A-D])\d{8}(?![A-Za-z0-9])")
 _CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d{4}[ -]){3}\d{4}(?!\d)|(?<!\d)\d{15,16}(?!\d)")
 _BANK_ACCOUNT_CTX_RE = re.compile(
@@ -40,7 +39,7 @@ _TW_PHONE_RE = re.compile(
     r"(?<!\d)(?:\+?886[- ]?9\d{2}[- ]?\d{3}[- ]?\d{3}"
     r"|09\d{2}[- ]?\d{3}[- ]?\d{3}"
     r"|0[2-89][- ]\d{3,4}[- ]\d{4}"
-    r"|\(0[2-89]\)\s*\d{3,4}[- ]?\d{4})(?!\d)"
+    r"|\(0[2-89]\)[ \t]{0,4}\d{3,4}[- ]\d{4})(?!\d)"
 )
 
 
@@ -95,6 +94,68 @@ def _redact_private_keys(text: str) -> tuple[str, int]:
     return "".join(pieces), count
 
 
+def _is_valid_email_parts(local_part: str, domain_part: str) -> bool:
+    """Validate candidate email local and domain parts in O(len) without regex backtracking."""
+    if not (1 <= len(local_part) <= 64) or not (3 <= len(domain_part) <= 253):
+        return False
+    if local_part[0] == "." or local_part[-1] == "." or ".." in local_part:
+        return False
+    if "." not in domain_part or domain_part[0] in ".-" or domain_part[-1] in ".-" or ".." in domain_part:
+        return False
+    labels = domain_part.split(".")
+    tld = labels[-1]
+    if not (2 <= len(tld) <= 24) or not all(ch in _EMAIL_ALPHA_CHARS for ch in tld):
+        return False
+    for lbl in labels[:-1]:
+        if not lbl or lbl[0] == "-" or lbl[-1] == "-":
+            return False
+    return True
+
+
+def _redact_emails(text: str) -> tuple[str, int]:
+    """Redact email addresses via O(n) ``@``-anchored string scanning (CodeQL py/polynomial-redos #16)."""
+    if "@" not in text:
+        return text, 0
+    n = len(text)
+    parts: list[str] = []
+    cursor = 0
+    hits = 0
+    search_from = 0
+
+    while True:
+        at = text.find("@", search_from)
+        if at < 0:
+            break
+        left = at
+        while left > cursor and (at - left) < 65 and text[left - 1] in _EMAIL_LOCAL_CHARS:
+            left -= 1
+        while left < at and text[left] == ".":
+            left += 1
+
+        right = at + 1
+        while right < n and (right - at - 1) < 254 and text[right] in _EMAIL_DOMAIN_CHARS:
+            right += 1
+        while right > at + 1 and text[right - 1] in ".-":
+            right -= 1
+
+        local_part = text[left:at]
+        domain_part = text[at + 1 : right]
+        if _is_valid_email_parts(local_part, domain_part):
+            parts.append(text[cursor:left])
+            parts.append("[REDACTED_EMAIL]")
+            hits += 1
+            cursor = right
+            search_from = right
+        else:
+            search_from = at + 1
+
+    if hits == 0:
+        return text, 0
+    if cursor < n:
+        parts.append(text[cursor:])
+    return "".join(parts), hits
+
+
 def redact_sensitive_text(text: str) -> tuple[str, dict[str, int]]:
     """Redact common PII and secrets before data leaves the local machine.
 
@@ -136,7 +197,8 @@ def redact_sensitive_text(text: str) -> tuple[str, dict[str, int]]:
         return f"{match.group(1)}[REDACTED_SECRET]"
 
     out = _URL_QUERY_SECRET_RE.sub(_url_secret_repl, out)
-    out = _sub_count(_EMAIL_RE, "[REDACTED_EMAIL]", "email", out)
+    out, email_hits = _redact_emails(out)
+    counts["email"] += email_hits
     out = _sub_count(_TW_ID_RE, "[REDACTED_TW_ID]", "tw_id", out)
 
     def _bank_repl(match: re.Match[str]) -> str:

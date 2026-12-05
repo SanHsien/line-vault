@@ -12,6 +12,7 @@ Includes:
 from __future__ import annotations
 
 import collections
+import contextlib
 import ctypes as ct
 import hashlib
 import json
@@ -19,6 +20,7 @@ import os
 import re
 import sqlite3
 import struct
+import tempfile
 import time
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -566,6 +568,41 @@ def decrypt_edb_and_wal_to_sqlite(db_path: Path, base_key: bytes) -> bytearray:
     """Decrypt all pages of db_path and overlay committed .edb-wal frames in memory."""
     buf, _ = decrypt_edb_and_wal_to_sqlite_with_meta(db_path, base_key)
     return buf
+
+
+@contextlib.contextmanager
+def open_sqlite_from_bytes(buf: bytes | bytearray, *, force_tempfile: bool = False):
+    """Open a SQLite database from decrypted bytes in RAM (3.11+) or secure zeroed tempfile (3.10)."""
+    conn_probe = sqlite3.connect(":memory:")
+    can_deserialize = (not force_tempfile) and hasattr(conn_probe, "deserialize")
+    if can_deserialize:
+        try:
+            conn_probe.deserialize(bytes(buf))
+            yield conn_probe
+        finally:
+            conn_probe.close()
+        return
+
+    conn_probe.close()
+    fd, tmp_path = tempfile.mkstemp(prefix="lv_mem_", suffix=".sqlite")
+    conn_tmp: sqlite3.Connection | None = None
+    try:
+        with os.fdopen(fd, "wb") as tf:
+            tf.write(buf)
+        conn_tmp = sqlite3.connect(tmp_path)
+        yield conn_tmp
+    finally:
+        if conn_tmp is not None:
+            conn_tmp.close()
+        try:
+            size = os.path.getsize(tmp_path)
+            if size > 0:
+                with open(tmp_path, "r+b") as wf:
+                    wf.write(b"\x00" * size)
+                    wf.flush()
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 
 
 class BuiltinLineReader:
@@ -1299,7 +1336,7 @@ class BuiltinLineReader:
                 "remaining_pending": 0,
             }
 
-        owned_conn: sqlite3.Connection | None = None
+        owned_cm = None
         owned_buf: bytearray | None = None
         active_conn = conn
         if active_conn is None and self.root.exists():
@@ -1316,9 +1353,9 @@ class BuiltinLineReader:
                     try:
                         owned_conn = sqlite3.connect(str(edb_path))
                         active_conn = owned_conn
+                        owned_cm = contextlib.closing(owned_conn)
                         break
                     except sqlite3.Error:
-                        owned_conn = None
                         continue
                 if not pid:
                     continue
@@ -1327,14 +1364,15 @@ class BuiltinLineReader:
                     continue
                 try:
                     owned_buf, _ = decrypt_edb_and_wal_to_sqlite_with_meta(edb_path, bk)
-                    owned_conn = sqlite3.connect(":memory:")
-                    owned_conn.deserialize(bytes(owned_buf))
-                    active_conn = owned_conn
+                    cm = open_sqlite_from_bytes(owned_buf)
+                    active_conn = cm.__enter__()
+                    owned_cm = cm
                     break
                 except (OSError, ValueError, sqlite3.Error, SnapshotError):
-                    if owned_conn is not None:
-                        owned_conn.close()
-                        owned_conn = None
+                    if owned_cm is not None:
+                        owned_cm.__exit__(None, None, None)
+                        owned_cm = None
+                    active_conn = None
                     owned_buf = None
                     continue
 
@@ -1584,8 +1622,8 @@ class BuiltinLineReader:
                 "remaining_pending": remaining,
             }
         finally:
-            if owned_conn is not None:
-                owned_conn.close()
+            if owned_cm is not None:
+                owned_cm.__exit__(None, None, None)
             if owned_buf is not None:
                 owned_buf[:] = b"\x00" * len(owned_buf)
 
@@ -1687,36 +1725,32 @@ class BuiltinLineReader:
             if base_key is None:
                 continue
             buf = None
-            conn = None
             try:
                 buf, snapshot_meta = decrypt_edb_and_wal_to_sqlite_with_meta(edb_path, base_key)
-                conn = sqlite3.connect(":memory:")
-                conn.deserialize(bytes(buf))
-                c_cnt, m_cnt, med_cnt = self._sync_decrypted_sqlite_db(
-                    conn=conn,
-                    archiver=archiver,
-                    chat_name_filter=chat_name,
-                    days=days,
-                    synced_chat_ids=synced_chat_ids,
-                    since_ms=effective_since_ms if is_incremental_run else None,
-                )
-                chats_synced += c_cnt
-                messages_synced += m_cnt
-                media_archived += med_cnt
-                upg = self.upgrade_pending_originals(
-                    archiver,
-                    conn=conn,
-                    max_messages=800 if is_incremental_run else 0,
-                )
-                media_archived += int(upg.get("upgraded_total", 0))
-                max_synced_ts_ms = max(max_synced_ts_ms, getattr(self, "_last_max_msg_ts_ms", 0))
-                decrypted_real_db = True
-                break
+                with open_sqlite_from_bytes(buf) as conn:
+                    c_cnt, m_cnt, med_cnt = self._sync_decrypted_sqlite_db(
+                        conn=conn,
+                        archiver=archiver,
+                        chat_name_filter=chat_name,
+                        days=days,
+                        synced_chat_ids=synced_chat_ids,
+                        since_ms=effective_since_ms if is_incremental_run else None,
+                    )
+                    chats_synced += c_cnt
+                    messages_synced += m_cnt
+                    media_archived += med_cnt
+                    upg = self.upgrade_pending_originals(
+                        archiver,
+                        conn=conn,
+                        max_messages=250 if is_incremental_run else 0,
+                    )
+                    media_archived += int(upg.get("upgraded_total", 0))
+                    max_synced_ts_ms = max(max_synced_ts_ms, getattr(self, "_last_max_msg_ts_ms", 0))
+                    decrypted_real_db = True
+                    break
             except (OSError, ValueError, sqlite3.Error, SnapshotError):
                 continue
             finally:
-                if conn is not None:
-                    conn.close()
                 if buf is not None:
                     buf[:] = b"\x00" * len(buf)
 
