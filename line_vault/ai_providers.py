@@ -47,14 +47,13 @@ def _dpapi_key_path(vault_dir: Path) -> Path:
 
 
 def save_openrouter_oauth_key(vault_dir: Path, api_key: str) -> bool:
-    """Persist OpenRouter OAuth-issued API key encrypted with Windows DPAPI."""
+    """Persist OpenRouter OAuth-issued API key encrypted with Windows DPAPI (never plaintext)."""
     cleaned = str(api_key or "").strip()
-    if not cleaned:
+    if not cleaned or os.name != "nt":
         return False
     p = _dpapi_key_path(vault_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
-    raw = cleaned.encode("utf-8")
-    blob = dpapi_protect(raw) if os.name == "nt" else base64.b64encode(raw)
+    blob = dpapi_protect(cleaned.encode("utf-8"))
     if not blob:
         return False
     p.write_bytes(blob)
@@ -63,12 +62,13 @@ def save_openrouter_oauth_key(vault_dir: Path, api_key: str) -> bool:
 
 def load_openrouter_oauth_key(vault_dir: Path) -> str:
     """Load DPAPI-protected OpenRouter OAuth key from local vault directory."""
+    if os.name != "nt":
+        return ""
     p = _dpapi_key_path(vault_dir)
     if not p.is_file():
         return ""
     try:
-        blob = p.read_bytes()
-        raw = dpapi_unprotect(blob) if os.name == "nt" else base64.b64decode(blob)
+        raw = dpapi_unprotect(p.read_bytes())
         return raw.decode("utf-8").strip() if raw else ""
     except (OSError, ValueError):
         return ""
