@@ -306,6 +306,7 @@ class MediaArchiver:
         declared_bytes: int = 0,
         fallback_filename: str | None = None,
         thumb_path: Path | str | None = None,
+        eimg_key: bytes | None = None,
     ) -> dict:
         """Scan LINE cache directory for a candidate matching declared_bytes + 32, decrypt, and archive."""
         if self.db.has_original_media(message_id):
@@ -382,13 +383,27 @@ class MediaArchiver:
                     except ValueError:
                         thumb_decrypted = t_data
 
-                    info = sniff_media_format(thumb_decrypted, fallback_filename or "thumb.jpg")
+                    info = sniff_media_format(thumb_decrypted)
                     if info["format"] == "bin":
                         deobf = try_deobfuscate_xor_media(thumb_decrypted)
-                        deobf_info = sniff_media_format(deobf, fallback_filename or "thumb.jpg")
+                        deobf_info = sniff_media_format(deobf)
                         if deobf_info["format"] != "bin":
                             thumb_decrypted = deobf
                             info = deobf_info
+
+                    if info["format"] == "bin" and len(thumb_decrypted) >= 16 and (len(thumb_decrypted) % 16) == 0:
+                        from line_vault.eimg_crypto import acquire_eimg_key, decrypt_eimg_bytes
+
+                        eff_eimg_key = eimg_key or acquire_eimg_key(
+                            cache_root=root,
+                            vault_dir=self.vault_dir,
+                            probe_blocks=[thumb_decrypted[:16]],
+                        )
+                        if eff_eimg_key:
+                            plain_thumb = decrypt_eimg_bytes(thumb_decrypted, eff_eimg_key)
+                            if plain_thumb is not None:
+                                thumb_decrypted = plain_thumb
+                                info = sniff_media_format(thumb_decrypted)
 
                     if info.get("format") == "bin" or info.get("media_type") not in ("image", "video"):
                         # Thumbnail is still encrypted or undecodable; do not save corrupt file with .jpg extension

@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-__version__ = "1.8.0"
+__version__ = "1.8.1"
 APP_NAME = "LINE Vault — 本地對話與防過期媒體中心"
 APP_VERSION = __version__
 APP_AUTHOR = "SanHsien"

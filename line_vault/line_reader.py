@@ -835,6 +835,12 @@ class BuiltinLineReader:
             ).fetchall()
 
         cache_root = self._resolve_cache_root()
+        from line_vault.eimg_crypto import acquire_eimg_key
+
+        eimg_key = acquire_eimg_key(
+            cache_root=cache_root,
+            vault_dir=getattr(archiver, "vault_dir", None),
+        )
 
         for raw_chat_id, _last_ts, _msg_cnt in active_rows:
             c_id = str(raw_chat_id)
@@ -1158,6 +1164,7 @@ class BuiltinLineReader:
                         declared_bytes=c_bytes,
                         fallback_filename=c_fn,
                         thumb_path=str(c_th) if c_th else None,
+                        eimg_key=eimg_key,
                     )
                     if scan_res.get("status") == "archived":
                         media_archived += 1

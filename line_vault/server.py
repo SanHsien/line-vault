@@ -1325,8 +1325,60 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 pass
 
             if not is_valid_img:
+                # Attempt transparent AES-128-ECB `.eimg` decryption and atomic in-place self-healing
+                healed_bytes: bytes | None = None
+                healed_mime = "image/jpeg"
+                try:
+                    with open(fullpath, "rb") as f_enc:
+                        raw_enc = f_enc.read()
+                    if len(raw_enc) >= 16 and (len(raw_enc) % 16) == 0:
+                        from line_vault.eimg_crypto import acquire_eimg_key, decrypt_eimg_bytes
+
+                        ek = acquire_eimg_key(
+                            vault_dir=self.server_vault_dir,
+                            probe_blocks=[raw_enc[:16]],
+                        )
+                        if ek:
+                            plain_img = decrypt_eimg_bytes(raw_enc, ek)
+                            if plain_img is not None:
+                                from line_vault.crypto import sniff_media_format
+
+                                s_info = sniff_media_format(plain_img)
+                                healed_bytes = plain_img
+                                healed_mime = s_info.get("mime_type") or "image/jpeg"
+                                # Atomically replace encrypted .eimg on disk so future requests are instant plaintext
+                                tmp_heal = fullpath + ".dec.tmp"
+                                try:
+                                    with open(tmp_heal, "wb") as tf:
+                                        tf.write(plain_img)
+                                    os.replace(tmp_heal, fullpath)
+                                    with self.db._lock, self.db._conn:
+                                        self.db._conn.execute(
+                                            "UPDATE media_files SET size_bytes = ?, mime_type = ?, format_name = ? WHERE media_id = ?;",
+                                            (len(plain_img), healed_mime, s_info.get("format") or "jpeg", media_id),
+                                        )
+                                except (OSError, sqlite3.Error):
+                                    with contextlib.suppress(OSError):
+                                        if os.path.exists(tmp_heal):
+                                            os.unlink(tmp_heal)
+                except OSError:
+                    healed_bytes = None
+
+                if healed_bytes is not None:
+                    self.send_response(200)
+                    self._send_cors_headers()
+                    self.send_header("Content-Type", healed_mime)
+                    self.send_header("Content-Length", str(len(healed_bytes)))
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    self.wfile.write(healed_bytes)
+                    return
+
                 # Deliver a safe 1x1 transparent PNG to prevent browser broken-image icon and FastStone format alert
-                TRANSPARENT_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB\x82"
+                TRANSPARENT_PNG = bytes.fromhex(
+                    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+                    "890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082"
+                )
                 self.send_response(200)
                 self._send_cors_headers()
                 self.send_header("Content-Type", "image/png")
