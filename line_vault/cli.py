@@ -52,16 +52,37 @@ def find_system_app_browser() -> str | None:
     return None
 
 
-def _cleanup_stale_instance_on_port(host: str, port: int) -> None:
-    """If an older background LINE-Vault-win64.exe is holding the port, terminate it cleanly."""
+CANDIDATE_PORTS = (8765, 18765, 18766, 18767)
+
+
+def _probe_port_owner(host: str, port: int) -> str:
+    """Return ``'free'``, ``'line_vault'``, or ``'foreign'`` for ``host:port``."""
+    import json
     import socket
+    import urllib.request
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.3)
         if sock.connect_ex((host, port)) != 0:
-            return
+            return "free"
 
-    # Port is currently occupied; if running on Windows, terminate stale LINE-Vault-win64.exe processes
+    req = urllib.request.Request(
+        f"http://{host}:{port}/api/status",
+        headers={"Host": f"{host}:{port}"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=0.8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, dict) and str(data.get("github_repo") or "") == "SanHsien/line-vault":
+                return "line_vault"
+    except (OSError, ValueError):
+        pass
+    return "foreign"
+
+
+def _terminate_other_line_vault_processes() -> None:
+    """Terminate older background LINE-Vault-win64.exe instances so the new binary owns the port."""
     if os.name == "nt":
         current_pid = os.getpid()
         try:
@@ -76,10 +97,11 @@ def _cleanup_stale_instance_on_port(host: str, port: int) -> None:
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 timeout=3,
                 check=False,
             )
-            time.sleep(0.3)
+            time.sleep(0.35)
         except (OSError, subprocess.SubprocessError):
             return
 
@@ -94,26 +116,29 @@ def launch_gui(
     v_dir = Path(vault_dir).resolve() if vault_dir is not None else get_default_vault_dir()
     v_dir.mkdir(parents=True, exist_ok=True)
 
-    if not no_window:
-        _cleanup_stale_instance_on_port(host, port)
+    candidates = [port] + [p for p in CANDIDATE_PORTS if p != port] if port > 0 else [0]
+    server = None
+    cleaned_stale = False
+    for cand_port in candidates:
+        if cand_port > 0:
+            owner = _probe_port_owner(host, cand_port)
+            if owner == "foreign":
+                continue
+            if owner == "line_vault" and not cleaned_stale:
+                _terminate_other_line_vault_processes()
+                cleaned_stale = True
+        try:
+            server = create_server(
+                vault_dir=v_dir,
+                host=host,
+                port=cand_port,
+                enable_auto_updater=True,
+            )
+            break
+        except OSError:
+            continue
 
-    import socket
-
-    port_busy = False
-    if port > 0:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.settimeout(0.3)
-            port_busy = probe.connect_ex((host, port)) == 0
-
-    try:
-        server = create_server(
-            vault_dir=v_dir,
-            host=host,
-            port=0 if port_busy else port,
-            enable_auto_updater=True,
-        )
-    except OSError:
-        # Port still in use by another application; bind to any available ephemeral port
+    if server is None:
         server = create_server(vault_dir=v_dir, host=host, port=0, enable_auto_updater=True)
 
     actual_port = server.server_port
@@ -159,16 +184,12 @@ def launch_gui(
     try:
         while srv_thread.is_alive():
             now = time.time()
-            # 1. Window close beacon received and grace period elapsed (prevents accidental exit on F5)
+            # Exit cleanly only when the window explicitly sends /api/shutdown on close (with F5 reload grace).
+            # Never auto-terminate on background heartbeat throttling: Chromium freezes timers after 3-5 minutes
+            # when an --app window is occluded or minimized, which previously orphaned open GUI windows.
             pending = getattr(server, "shutdown_pending_time", None)
             if pending is not None and (now - pending) >= 3.0:
                 break
-
-            # 2. Heartbeat loss after client was active (> 180.0 seconds of no heartbeats)
-            if not no_window and getattr(server, "has_active_client", False):
-                last_hb = getattr(server, "last_heartbeat_time", now)
-                if (now - last_hb) > 180.0:
-                    break
 
             time.sleep(0.3)
     except KeyboardInterrupt:
