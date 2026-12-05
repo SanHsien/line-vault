@@ -890,7 +890,7 @@ document.addEventListener("DOMContentLoaded", () => {
             ? `<button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室">📱 在 LINE 開啟</button>`
             : "";
           const actionRowHtml = (downloadObsBtnHtml || extractBtnHtml || openLineBtnHtml)
-            ? `<div class="media-action-row">${downloadObsBtnHtml}${openLineBtnHtml}${extractBtnHtml}</div>`
+            ? `<div class="media-action-row media-hover-actions">${downloadObsBtnHtml}${openLineBtnHtml}${extractBtnHtml}</div>`
             : "";
           mediaHtml = `
             <div class="media-preview-box">${linkHtml}</div>
@@ -927,7 +927,7 @@ document.addEventListener("DOMContentLoaded", () => {
           // Video currently has a saved preview thumbnail: display clean thumbnail with play badge
           const innerImg = `<img src="/api/media/file/${m.media_id}" alt="${escapeHtml(m.file_name || '影片')}" loading="lazy" /><span class="video-thumb-play-badge">▶</span>`;
           const vidActions = (withinRetention && msgIdAttr)
-            ? `<div class="media-action-row"><button type="button" class="btn btn-sm btn-accent js-download-obs-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="直接透過本機 LINE 工作階段下載完整 MP4 影片並播放">⬇️ 下載完整影片</button><button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室">📱 在 LINE 開啟</button></div>`
+            ? `<div class="media-action-row media-hover-actions"><button type="button" class="btn btn-sm btn-accent js-download-obs-media" data-msg-id="${msgIdAttr}" data-chat-id="${msgChatIdAttr}" title="直接透過本機 LINE 工作階段下載完整 MP4 影片並播放">⬇️ 下載完整影片</button><button type="button" class="btn btn-sm btn-outline js-open-chat-in-line" data-chat-id="${msgChatIdAttr}" title="切換至 LINE 該聊天室">📱 在 LINE 開啟</button></div>`
             : "";
           mediaHtml = `<div class="media-preview-box"><a href="/api/media/file/${m.media_id}" target="_blank" class="video-thumb-overlay-wrap" title="點擊檢視已解密還原的影片縮圖">${innerImg}</a></div>${vidActions}`;
         } else {
@@ -2701,6 +2701,7 @@ document.addEventListener("DOMContentLoaded", () => {
       "conceptHelpModal",
       "geminiConfirmModal",
       "lineReplyModal",
+      "mediaLightboxModal",
       "toastContainer",
     ]);
     Array.from(document.body.children).forEach((el) => {
@@ -3188,6 +3189,11 @@ document.addEventListener("DOMContentLoaded", () => {
       openingLineMediaBusy = false;
     }
   }
+
+  window.lvRefreshAfterObsDownload = () => {
+    fetchStatus();
+    loadCenterContent();
+  };
 
   async function downloadOriginalMediaFromObs(messageId, chatId, btnEl) {
     const origText = btnEl && btnEl.tagName === "BUTTON" ? btnEl.textContent : "";

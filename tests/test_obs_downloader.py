@@ -161,7 +161,44 @@ def test_http_download_original_endpoint(tmp_path: Path, monkeypatch: pytest.Mon
             assert data["status"] == "archived"
             assert data["media"]["source_role"] == "original"
             assert data["media"]["size_bytes"] == len(jpg)
+
+        # Verify /api/status exposes obs_progress and /api/obs/cancel responds cleanly
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5) as r_st:
+            st_data = json.loads(r_st.read().decode("utf-8"))
+            assert "obs_progress" in st_data
+            assert st_data["obs_progress"]["running"] is False
+
+        req_cancel = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/obs/cancel",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_cancel, timeout=5) as r_can:
+            can_data = json.loads(r_can.read().decode("utf-8"))
+            assert can_data["success"] is True
+
+        # Verify modular static assets are served
+        for asset in ("/lightbox.js", "/settings_tabs.js"):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{asset}", timeout=5) as r_js:
+                assert r_js.status == 200
+                assert len(r_js.read()) > 500
     finally:
         server.shutdown()
         server.server_close()
         server.db.close()
+
+
+def test_build_x_talk_meta_header_produces_valid_base64_json():
+    import base64
+
+    from line_vault.obs_downloader import build_x_talk_meta_header
+
+    hdr = build_x_talk_meta_header("643624901374378291", "u1234567890abcdef")
+    assert hdr
+    decoded = json.loads(base64.b64decode(hdr).decode("ascii"))
+    assert "message" in decoded
+    inner = base64.b64decode(decoded["message"])
+    assert b"643624901374378291" in inner
+    assert b"u1234567890abcdef" in inner
+    assert build_x_talk_meta_header("not_numeric", "u123") == ""

@@ -13,8 +13,10 @@ any time in Settings (`obs_auto_download_enabled`).
 
 from __future__ import annotations
 
+import base64
 import ctypes as ct
 import dataclasses
+import json
 import os
 import re
 import sqlite3
@@ -37,6 +39,70 @@ _APP_HDR_RE = re.compile(rb"DESKTOPWIN\t[0-9.]+\tWINDOWS\t[0-9.]+")
 
 _SESSION_LOCK = threading.Lock()
 _CACHED_SESSION: ObsSession | None = None
+
+_PROGRESS_LOCK = threading.Lock()
+_BATCH_PROGRESS: dict[str, object] = {
+    "running": False,
+    "total": 0,
+    "completed": 0,
+    "downloaded": 0,
+    "expired": 0,
+    "failed": 0,
+    "stopped_reason": "",
+    "cancel_requested": False,
+}
+
+
+def get_obs_batch_progress() -> dict[str, object]:
+    """Return a snapshot of the current OBS batch download progress."""
+    with _PROGRESS_LOCK:
+        return dict(_BATCH_PROGRESS)
+
+
+def request_cancel_obs_batch() -> dict[str, object]:
+    """Signal any running OBS batch download loop to pause/stop cleanly."""
+    with _PROGRESS_LOCK:
+        if _BATCH_PROGRESS.get("running"):
+            _BATCH_PROGRESS["cancel_requested"] = True
+        return dict(_BATCH_PROGRESS)
+
+
+def _thrift_compact_varint(value: int) -> bytes:
+    out = bytearray()
+    v = int(value)
+    while True:
+        byte = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            break
+    return bytes(out)
+
+
+def build_x_talk_meta_header(raw_msg_id: str, chat_id: str) -> str:
+    """Build base64-encoded JSON `X-Talk-Meta` header for LINE OBS E2EE (`/r/talk/em/`) requests."""
+    if not raw_msg_id or not raw_msg_id.isdigit():
+        return ""
+    mid_bytes = raw_msg_id.encode("ascii")
+    cid_bytes = str(chat_id or "").encode("utf-8")
+    # Compact Thrift minimal Message envelope: field 2 (to: binary/str), field 4 (id: binary/str), stop (0x00)
+    buf = bytearray()
+    if cid_bytes:
+        buf.append((2 << 4) | 8)  # field delta +2, type BINARY (8)
+        buf.extend(_thrift_compact_varint(len(cid_bytes)))
+        buf.extend(cid_bytes)
+        buf.append((2 << 4) | 8)  # field delta +2 -> field 4, type BINARY (8)
+    else:
+        buf.append((4 << 4) | 8)  # field delta +4 -> field 4, type BINARY (8)
+    buf.extend(_thrift_compact_varint(len(mid_bytes)))
+    buf.extend(mid_bytes)
+    buf.append(0x00)
+    payload = json.dumps({"message": base64.b64encode(bytes(buf)).decode("ascii")}, separators=(",", ":")).encode(
+        "ascii"
+    )
+    return base64.b64encode(payload).decode("ascii")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -201,6 +267,7 @@ def _fetch_obs_bytes(
     url: str,
     session: ObsSession,
     *,
+    extra_headers: dict[str, str] | None = None,
     timeout_s: float = 25.0,
     max_bytes: int = MAX_OBS_FILE_BYTES,
 ) -> tuple[int, bytes, str]:
@@ -209,7 +276,10 @@ def _fetch_obs_bytes(
     if parsed.scheme != "https" or parsed.hostname != OBS_HOST:
         raise ValueError(f"Disallowed OBS URL: {url}")
 
-    req = urllib.request.Request(url, headers=session.to_headers(), method="GET")
+    headers = session.to_headers()
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             clen_hdr = resp.headers.get("Content-Length")
@@ -261,9 +331,14 @@ def download_and_archive_obs_media(
         return {"status": "unsupported_id", "message_id": message_id}
 
     fetch_fn = fetcher or _fetch_obs_bytes
+    talk_meta = build_x_talk_meta_header(raw_mid, chat_id)
     last_http = 0
     for url in urls:
-        status, raw_bytes, ct_hdr = fetch_fn(url, eff_sess)
+        if fetcher is not None:
+            status, raw_bytes, ct_hdr = fetch_fn(url, eff_sess)
+        else:
+            extra_hdrs = {"X-Talk-Meta": talk_meta} if ("/em/" in url and talk_meta) else None
+            status, raw_bytes, ct_hdr = _fetch_obs_bytes(url, eff_sess, extra_headers=extra_hdrs)
         last_http = status
         if status in (401, 403):
             clear_cached_obs_session()
@@ -396,44 +471,85 @@ def batch_download_pending_obs_media(
     failed = 0
     stopped_reason = ""
     km_map = key_material_map or {}
+    total_rows = len(rows)
 
-    for idx, row in enumerate(rows):
-        msg_id = str(row["message_id"])
-        c_id = str(row["chat_id"])
-        c_type = str(row["content_type"] or "image")
-        fname = str(row["file_name"] or "")
-        if not extract_raw_line_message_id(msg_id):
-            continue
+    with _PROGRESS_LOCK:
+        _BATCH_PROGRESS.update({
+            "running": total_rows > 0,
+            "total": total_rows,
+            "completed": 0,
+            "downloaded": 0,
+            "expired": 0,
+            "failed": 0,
+            "stopped_reason": "",
+            "cancel_requested": False,
+        })
 
-        res = download_and_archive_obs_media(
-            archiver,
-            message_id=msg_id,
-            chat_id=c_id,
-            content_type=c_type,
-            file_name=fname,
-            key_material=km_map.get(msg_id),
-            session=eff_sess,
-            fetcher=fetcher,
-        )
-        st = res.get("status")
-        if st == "archived":
-            downloaded += 1
-        elif st == "already_archived":
-            already_archived += 1
-        elif st == "expired":
-            expired += 1
-        elif st in ("auth_error", "rate_limited"):
-            stopped_reason = str(st)
-            break
-        else:
-            failed += 1
+    try:
+        for idx, row in enumerate(rows):
+            with _PROGRESS_LOCK:
+                if _BATCH_PROGRESS.get("cancel_requested"):
+                    stopped_reason = "cancelled_by_user"
+                    break
+            msg_id = str(row["message_id"])
+            c_id = str(row["chat_id"])
+            c_type = str(row["content_type"] or "image")
+            fname = str(row["file_name"] or "")
+            if not extract_raw_line_message_id(msg_id):
+                with _PROGRESS_LOCK:
+                    _BATCH_PROGRESS["completed"] = idx + 1
+                continue
 
-        if delay_s > 0 and idx + 1 < len(rows):
-            time.sleep(delay_s)
+            res = download_and_archive_obs_media(
+                archiver,
+                message_id=msg_id,
+                chat_id=c_id,
+                content_type=c_type,
+                file_name=fname,
+                key_material=km_map.get(msg_id),
+                session=eff_sess,
+                fetcher=fetcher,
+            )
+            st = res.get("status")
+            if st == "archived":
+                downloaded += 1
+            elif st == "already_archived":
+                already_archived += 1
+            elif st == "expired":
+                expired += 1
+            elif st in ("auth_error", "rate_limited"):
+                stopped_reason = str(st)
+                with _PROGRESS_LOCK:
+                    _BATCH_PROGRESS.update({
+                        "completed": idx + 1,
+                        "downloaded": downloaded,
+                        "expired": expired,
+                        "failed": failed,
+                        "stopped_reason": stopped_reason,
+                    })
+                break
+            else:
+                failed += 1
+
+            with _PROGRESS_LOCK:
+                _BATCH_PROGRESS.update({
+                    "completed": idx + 1,
+                    "downloaded": downloaded,
+                    "expired": expired,
+                    "failed": failed,
+                })
+
+            if delay_s > 0 and idx + 1 < total_rows:
+                time.sleep(delay_s)
+    finally:
+        with _PROGRESS_LOCK:
+            _BATCH_PROGRESS["running"] = False
+            _BATCH_PROGRESS["stopped_reason"] = stopped_reason
+            _BATCH_PROGRESS["cancel_requested"] = False
 
     return {
         "status": "ok",
-        "inspected": len(rows),
+        "inspected": total_rows,
         "downloaded": downloaded,
         "already_archived": already_archived,
         "expired": expired,

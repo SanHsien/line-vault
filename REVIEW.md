@@ -1,10 +1,10 @@
 # Repository Review (Windows 11 Native)
 
 - **Review Date**: 2026-12-05
-- **Review Baseline**: `v1.9.0`
+- **Review Baseline**: `v1.10.0`
 - **Target Repository**: `SanHsien/line-vault`
 - **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
-- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL（0 open alerts）、`.eimg` 本機快取自動解密、OBS 期限內原檔自動／按需直連下載與單一最新 Release `v1.9.0` 全數通過驗證。
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL（0 open alerts）、`.eimg` 本機快取自動解密、OBS 期限內原檔自動／按需直連下載（含 E2EE `X-Talk-Meta` 與即時進度列）、內建相片燈箱與設定 3 分頁 UI 與單一最新 Release `v1.10.0` 全數通過驗證。
 
 ## 審查結論
 
@@ -19,7 +19,7 @@ git rev-parse HEAD -> 3413313 (v1.9.0)
 gh repo set-default --view -> SanHsien/line-vault
 python tools\check_dependency_freshness.py -> All declared dependencies are fresh
 pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 12 docs links OK)
-pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (159 pytest + 13 Node regression tests)
+pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (160 pytest + 13 Node regression tests)
 gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alerts
 ```
 
@@ -52,6 +52,7 @@ gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alert
 | R-19 | P1 | **修復背景節流自殺導致視窗失聯、225% 高 DPI 點擊偏移與資料夾對話框 `-Sta` 缺失**：移除 `cli.py` 在背景視窗節流 180 秒後誤殺伺服器的計時器，改以固定候選埠序列 `(8765, 18765, 18766, 18767)` 取代隨機 `port=0`；於 `Win32LineBackend` 啟用 Per-Monitor V2 DPI 感知、依 `GetDpiForWindow / 96` 動態縮放座標，並補上最小化還原穩定等待與背景行程前景解鎖；於 `/api/pick-folder` 加入 `-Sta`、`TopMost` 置頂視窗與 120 秒逾時，並讓待快取徽章攜帶所屬 `chat_id`。（修復 commit `de7b1b7`，2026-12-05） |
 | R-20 | P2 | **縮圖優先乾淨介面＋期限內點擊直開 LINE 對應訊息（圖片／影片／聲音／檔案）並於背景自動收回原檔**：前端預設先乾淨呈現縮圖與附件卡片（移除冗餘待快取問號徽章，並修正影片縮圖先前被誤當一般圖片顯示之問題）；新增 `POST /api/line-desktop/open-message` 與 UIA `ChatMessageView -> LcListView` 日期／時間／類型／檔名捲動定位點擊器，30 天保存期限內點選自動喚醒 LINE 開啟該則媒體並排程背景自動升級原檔。（修復 commit `2e23f72`，2026-12-05） |
 | R-21 | P1 | **根治 `.eimg` 縮圖無法顯示與 LINE 聊天室切換失準（方案 B）**：實證 LINE 桌面版 `.eimg` 快取採每帳號專屬 16-byte AES-128-ECB + PKCS#7 加密（此前未解密而被 `_serve_media_file` 替換為 `1x1` 透明 PNG）；新增 `eimg_crypto.py` 純 Python 自動探測器（`< 0.4s` 定位＋多首塊交叉驗證＋Windows DPAPI 本機加密快取），於同步與 `/api/media/file/<id>` 即時解密並原子原地自癒既有上萬張舊縮圖，並將 `select_chat_in_main_window` 升級為 UIA 精準定位切換。（修復 commit `9e81a7b`、`72a84cf`，2026-12-05） |
-| R-22 | P2 | **新增 OBS 期限內原檔直連下載（自動批次＋單擊按需，預設開啟並附免責聲明）**：新增 `obs_downloader.py` 與 `POST /api/media/download-original`，唯讀提取本機執行中 `LINE.exe` 既有工作階段標頭（僅存記憶體不寫入磁碟）直連 `obs.line-apps.com` 下載 30 天內相片／影片／語音／檔案原檔並永久歸檔，同時於設定頁與中英文 `README` 明確揭露技術原理、風險與使用者自負全責聲明。（修復 commit `3413313`，2026-12-05） |
+| R-22 | P2 | **新增 OBS 期限內原檔直連下載（自動批次＋單擊按需，預設開啟並附免責聲明）**：新增 `obs_downloader.py` 與 `POST /api/media/download-original`，唯讀提取本機執行中 `LINE.exe` 既有工作階段標頭（僅存記憶體不寫入磁碟）直連 `obs.line-apps.com` 下載 30 天內相片／影片／語音／檔案原檔並永久歸檔，同時於設定頁與中英文 `README` 明確揭露技術原理、風險與使用者自負全責聲明；並修復 CodeQL #24–#28 路徑注入（僅以 DB 可信欄位為路徑來源）。（修復 commit `3413313`、`416d0a5`，2026-12-05） |
+| R-23 | P2 | **UI 精修包＋E2EE `X-Talk-Meta` 支援＋OBS 即時進度列與前端模組化**：抽出獨立 `lightbox.js`（視窗內相片燈箱、`←/→` 導覽、縮放、燈箱內一鍵下載原圖／另存）與 `settings_tabs.js`（設定彈窗 3 分頁 `同步與媒體`/`AI 與語音`/`雲端與系統`＋頂部即時下載進度膠囊與 `POST /api/obs/cancel` 一鍵暫停）；對話相片動作列改為懸停漸顯降噪；補齊 Letter Sealing `/r/talk/em/` 之 `X-Talk-Meta` 標頭建構器。（2026-12-05，`v1.10.0`） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。

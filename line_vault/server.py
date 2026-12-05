@@ -333,6 +333,12 @@ class VaultAutoUpdater:
 EXPECTED_ANALYSIS_ERRORS = (ValueError, sqlite3.Error, OSError)
 
 
+def _safe_obs_progress() -> dict:
+    from line_vault.obs_downloader import get_obs_batch_progress
+
+    return get_obs_batch_progress()
+
+
 class VaultRequestHandler(BaseHTTPRequestHandler):
     """Request handler implementing static asset serving and REST API endpoints."""
 
@@ -461,6 +467,10 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             return self._serve_static_file("styles.css", "text/css; charset=utf-8")
         if path in ("/app.js", "/static/app.js"):
             return self._serve_static_file("app.js", "application/javascript; charset=utf-8")
+        if path in ("/lightbox.js", "/static/lightbox.js"):
+            return self._serve_static_file("lightbox.js", "application/javascript; charset=utf-8")
+        if path in ("/settings_tabs.js", "/static/settings_tabs.js"):
+            return self._serve_static_file("settings_tabs.js", "application/javascript; charset=utf-8")
 
         # 2. API Endpoints
         if path == "/api/status":
@@ -496,6 +506,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 "last_sync_timestamp_ms": int(pub_settings.get("last_sync_timestamp_ms") or 0),
                 "startup_sync": startup_sync,
                 "line_desktop": self.desktop_actor.get_status(),
+                "obs_progress": _safe_obs_progress(),
             })
 
         if path == "/api/line-desktop/status":
@@ -1120,6 +1131,12 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             )
             stats = self.db.get_dashboard_stats()
             return self._send_json({"success": True, "sync_result": sync_res, "stats": stats})
+
+        # POST /api/obs/cancel
+        if path == "/api/obs/cancel":
+            from line_vault.obs_downloader import request_cancel_obs_batch
+
+            return self._send_json({"success": True, "obs_progress": request_cancel_obs_batch()})
 
         # POST /api/media/download-original
         if path == "/api/media/download-original":

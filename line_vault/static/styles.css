@@ -1774,3 +1774,171 @@ body > *:not(.app-header):not(.main-layout):not(.modal-overlay):not(.toast-conta
 :root[data-theme="light"] .audio-vault-card {
   background: #f8fafc;
 }
+
+/* Hover-only subtle action bar inside chat bubbles */
+.message-bubble .media-hover-actions {
+  opacity: 0.22;
+  transition: opacity 0.16s ease;
+}
+.message-bubble:hover .media-hover-actions,
+.message-bubble:focus-within .media-hover-actions {
+  opacity: 1;
+}
+
+/* Settings 3-Tab Navigation */
+.settings-tabs-bar {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border-color);
+  position: sticky;
+  top: 0;
+  background: var(--bg-panel, #161b22);
+  z-index: 5;
+}
+.settings-tab-btn {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.settings-tab-btn:hover {
+  color: var(--text-main);
+  border-color: var(--accent-green, #10b981);
+}
+.settings-tab-btn.active {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: var(--accent-green, #10b981);
+  color: var(--text-main);
+}
+
+/* Top Header Live OBS Batch Download Progress Pill */
+.obs-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.obs-progress-cancel {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.obs-progress-cancel:hover {
+  color: var(--text-main);
+  border-color: var(--text-main);
+}
+
+/* In-App Photo Lightbox */
+.lv-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(8, 12, 18, 0.92);
+  backdrop-filter: blur(6px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.lv-lightbox-toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 54px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.72), transparent);
+  z-index: 10001;
+}
+.lv-lightbox-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: #f3f4f6;
+  font-size: 13px;
+}
+.lv-lightbox-counter {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font-weight: 600;
+}
+.lv-lightbox-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 42vw;
+  color: #d1d5db;
+}
+.lv-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lv-lightbox-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 64px 72px 24px 72px;
+}
+.lv-lightbox-img {
+  max-width: 90vw;
+  max-height: 84vh;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+  cursor: zoom-in;
+  transition: transform 0.18s ease;
+}
+.lv-lightbox-img.zoomed {
+  max-width: none;
+  max-height: none;
+  transform: scale(1.6);
+  cursor: zoom-out;
+}
+.lv-lightbox-nav {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 64px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 32px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 10001;
+}
+.lv-lightbox-nav:hover {
+  background: rgba(16, 185, 129, 0.4);
+}
+.lv-lightbox-prev { left: 16px; }
+.lv-lightbox-next { right: 16px; }
