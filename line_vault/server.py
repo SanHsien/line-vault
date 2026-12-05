@@ -32,6 +32,7 @@ from line_vault.archiver import MediaArchiver
 from line_vault.cloud_mirror import preview_cloud_mirror, sync_cloud_mirror
 from line_vault.db import VaultDB
 from line_vault.gemini_extractor import build_extraction_preview, extract_media_fields
+from line_vault.line_desktop_actor import BuiltinLineDesktopActor, LineDesktopError
 from line_vault.transcriber import (
     ensure_whisper_model,
     get_whisper_status,
@@ -339,6 +340,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
     db: VaultDB
     archiver: MediaArchiver
     analyzer: ChatAnalyzer
+    desktop_actor: BuiltinLineDesktopActor
     static_dir: Path
 
     def log_message(self, format_str: str, *args) -> None:
@@ -379,24 +381,6 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             return None
 
         if not os.path.isdir(fullpath):
-            return None
-        return fullpath
-
-    def _resolve_safe_reader_script(self, user_script: str | None) -> str | None:
-        """Resolve and validate line-desktop-mcp reader script path against path injection."""
-        default_script = r"C:\GitHub\line-desktop-mcp\src\extensions\python\line-reader.py"
-        if not user_script or not str(user_script).strip():
-            return None
-
-        user_script_str = str(user_script).strip()
-        if user_script_str == default_script:
-            return default_script if os.path.isfile(default_script) else None
-
-        base_root = os.path.normpath(os.path.realpath(str(self.allowed_scan_root)))
-        fullpath = os.path.normpath(os.path.realpath(user_script_str))
-        if not fullpath.startswith(base_root):
-            return None
-        if not os.path.isfile(fullpath):
             return None
         return fullpath
 
@@ -510,7 +494,11 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 "last_sync_at": str(pub_settings.get("last_sync_at") or ""),
                 "last_sync_timestamp_ms": int(pub_settings.get("last_sync_timestamp_ms") or 0),
                 "startup_sync": startup_sync,
+                "line_desktop": self.desktop_actor.get_status(),
             })
+
+        if path == "/api/line-desktop/status":
+            return self._send_json(self.desktop_actor.get_status())
 
         if path == "/api/settings":
             return self._send_json(self.db.get_public_settings())
@@ -1088,13 +1076,11 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/scan-line":
             body = self._read_json_body()
             if body.get("use_mcp_reader"):
-                safe_script = self._resolve_safe_reader_script(body.get("reader_script"))
                 safe_cache = self._resolve_safe_scan_dir(body.get("cache_dir"))
                 sync_res = self.archiver.sync_from_mcp_reader(
                     chat_name=body.get("chat_name"),
                     days=int(body.get("days", 14)),
                     analyzer=self.analyzer,
-                    reader_script=safe_script,
                     cache_root=safe_cache,
                 )
                 stats = self.db.get_dashboard_stats()
@@ -1108,22 +1094,113 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             stats = self.db.get_dashboard_stats()
             return self._send_json({"success": True, "scan_result": scan_res, "stats": stats})
 
-        # POST /api/sync-mcp
+        # POST /api/sync-mcp (retained endpoint name for UI compatibility; uses built-in native engine)
         if path == "/api/sync-mcp":
             body = self._read_json_body()
             chat_name = body.get("chat_name")
             days = int(body.get("days", 14))
-            safe_script = self._resolve_safe_reader_script(body.get("reader_script"))
             safe_cache = self._resolve_safe_scan_dir(body.get("cache_dir"))
             sync_res = self.archiver.sync_from_mcp_reader(
                 chat_name=chat_name,
                 days=days,
                 analyzer=self.analyzer,
-                reader_script=safe_script,
                 cache_root=safe_cache,
             )
             stats = self.db.get_dashboard_stats()
             return self._send_json({"success": True, "sync_result": sync_res, "stats": stats})
+
+        # POST /api/upgrade-originals
+        if path == "/api/upgrade-originals":
+            from line_vault.line_reader import BuiltinLineReader
+
+            body = self._read_json_body()
+            chat_id = str(body.get("chat_id") or "").strip() or None
+            safe_cache = self._resolve_safe_scan_dir(body.get("cache_dir"))
+            reader = BuiltinLineReader(line_root=safe_cache)
+            upgrade_res = reader.upgrade_pending_originals(
+                self.archiver,
+                chat_id=chat_id,
+            )
+            stats = self.db.get_dashboard_stats()
+            return self._send_json({"success": True, "upgrade": upgrade_res, "stats": stats})
+
+        # POST /api/line-desktop/open-chat
+        if path == "/api/line-desktop/open-chat":
+            body = self._read_json_body()
+            chat_id = str(body.get("chat_id") or "").strip()
+            expected_name = body.get("expected_chat_name")
+            if not chat_id:
+                return self._send_error("chat_id is required", status=400)
+            try:
+                res = self.desktop_actor.open_chat(
+                    chat_id=chat_id,
+                    expected_chat_name=str(expected_name) if expected_name is not None else None,
+                )
+                return self._send_json(res)
+            except LineDesktopError as exc:
+                status_code = 409 if exc.code in ("LINE_BUSY", "CHAT_IDENTITY_CHANGED") else 400
+                return self._send_json(
+                    {"success": False, "code": exc.code, "error": exc.message, "details": exc.details},
+                    status=status_code,
+                )
+
+        # POST /api/line-desktop/reply
+        if path == "/api/line-desktop/reply":
+            body = self._read_json_body()
+            chat_id = str(body.get("chat_id") or "").strip()
+            message = str(body.get("message") or "")
+            expected_name = body.get("expected_chat_name")
+            mode = str(body.get("mode") or "stage").strip().lower()
+            if mode not in ("stage", "send"):
+                return self._send_error("mode must be 'stage' or 'send'", status=400)
+            auto_send = mode == "send"
+            confirmed = bool(body.get("confirmed", False))
+            idem_key = str(body.get("idempotency_key") or "").strip() or None
+            if not chat_id:
+                return self._send_error("chat_id is required", status=400)
+            try:
+                res = self.desktop_actor.stage_or_send_reply(
+                    chat_id=chat_id,
+                    message=message,
+                    expected_chat_name=str(expected_name) if expected_name is not None else None,
+                    auto_send=auto_send,
+                    confirmed=confirmed,
+                    idempotency_key=idem_key,
+                )
+                return self._send_json(res)
+            except LineDesktopError as exc:
+                status_code = (
+                    409
+                    if exc.code
+                    in ("LINE_BUSY", "CHAT_IDENTITY_CHANGED", "LINE_SEND_KEY_CONFLICT", "LINE_SEND_UNCERTAIN")
+                    else 400
+                )
+                return self._send_json(
+                    {"success": False, "code": exc.code, "error": exc.message, "details": exc.details},
+                    status=status_code,
+                )
+
+        # POST /api/line-desktop/stage-file
+        if path == "/api/line-desktop/stage-file":
+            body = self._read_json_body()
+            chat_id = str(body.get("chat_id") or "").strip()
+            media_id = str(body.get("media_id") or "").strip()
+            expected_name = body.get("expected_chat_name")
+            if not chat_id or not media_id:
+                return self._send_error("chat_id and media_id are required", status=400)
+            try:
+                res = self.desktop_actor.stage_vault_media_file(
+                    chat_id=chat_id,
+                    media_id=media_id,
+                    expected_chat_name=str(expected_name) if expected_name is not None else None,
+                )
+                return self._send_json(res)
+            except LineDesktopError as exc:
+                status_code = 409 if exc.code in ("LINE_BUSY", "CHAT_IDENTITY_CHANGED") else 400
+                return self._send_json(
+                    {"success": False, "code": exc.code, "error": exc.message, "details": exc.details},
+                    status=status_code,
+                )
 
         return self._send_error("Not Found", status=404)
 
@@ -1250,6 +1327,7 @@ def create_server(
     allowed_scan_root: Path | str | None = None,
     enable_auto_updater: bool = False,
     reader_factory=None,
+    desktop_backend=None,
 ) -> ThreadingHTTPServer:
     """Create configured ThreadingHTTPServer instance."""
     if vault_dir is None or str(vault_dir) == "vault_data":
@@ -1263,6 +1341,7 @@ def create_server(
     db = VaultDB(v_dir / "vault.db")
     archiver = MediaArchiver(v_dir, db)
     analyzer = ChatAnalyzer(db)
+    desktop_actor = BuiltinLineDesktopActor(v_dir, db, archiver, backend=desktop_backend)
 
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -1278,9 +1357,12 @@ def create_server(
     BoundHandler.db = db
     BoundHandler.archiver = archiver
     BoundHandler.analyzer = analyzer
+    BoundHandler.desktop_actor = desktop_actor
     BoundHandler.static_dir = static_dir
 
     server = _ExclusiveThreadingHTTPServer((host, port), BoundHandler)
+    server.db = db
+    server.desktop_actor = desktop_actor
     server.last_heartbeat_time = time.time()
     server.has_active_client = False
     server.shutdown_requested = False

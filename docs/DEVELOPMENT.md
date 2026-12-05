@@ -71,7 +71,7 @@ pwsh -NoProfile -File tools\test_product.ps1
 - Magic Bytes 二進位格式探測。
 - SQLite 交易、FTS5 全文檢索與資料庫操作。
 - 快取掃描、縮圖降級與 E2EE 密文永久歸檔。
-- `line-desktop-mcp` 讀取引擎橋接同步與快取還原。
+- 內建雙讀防撕裂 `.edb`／`.edb-wal` 快照解密、LINE 執行檔版本校驗與桌面視窗互動（開窗、草稿填入、確認後本機回執驗證）。
 - REST API 端點（含路徑周遊安全防護）。
 
 ## 4. 依賴新鮮度檢查

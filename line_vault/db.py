@@ -234,6 +234,7 @@ class VaultDB:
             "auto_download_videos": True,
             "auto_download_files": True,
             "media_storage_dir": default_storage,
+            "line_download_dir": "",
             "organize_by_chat_name": True,
             "media_subfolder_mode": "flat",
             "auto_update_enabled": True,
@@ -348,7 +349,7 @@ class VaultDB:
                         continue
                     if k == "whisper_model_name" and val_str not in ("tiny", "base", "small"):
                         continue
-                    current[k] = val_str.strip() if k != "media_storage_dir" else val_str
+                    current[k] = val_str.strip() if k not in ("media_storage_dir", "line_download_dir") else val_str.strip()
 
             # Changing the custom LLM endpoint to a different non-loopback host resets egress confirmation
             # unless the caller explicitly confirmed the new endpoint in the same payload.
@@ -563,7 +564,12 @@ class VaultDB:
                     media_status, file_name, raw_metadata, bookmarked, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(message_id) DO UPDATE SET
-                    media_status = excluded.media_status,
+                    media_status = CASE
+                        WHEN messages.media_status = 'archived' THEN 'archived'
+                        WHEN messages.media_status = 'cached_pending'
+                             AND excluded.media_status IN ('pending', 'none') THEN 'cached_pending'
+                        ELSE excluded.media_status
+                    END,
                     file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE messages.file_name END,
                     raw_metadata = excluded.raw_metadata;
                 """,
@@ -666,10 +672,22 @@ class VaultDB:
                     media_status, file_name, raw_metadata, bookmarked, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(message_id) DO UPDATE SET
-                    media_status = excluded.media_status,
+                    media_status = CASE
+                        WHEN messages.media_status = 'archived' THEN 'archived'
+                        WHEN messages.media_status = 'cached_pending'
+                             AND excluded.media_status IN ('pending', 'none') THEN 'cached_pending'
+                        ELSE excluded.media_status
+                    END,
                     file_name = CASE WHEN excluded.file_name != '' THEN excluded.file_name ELSE messages.file_name END,
                     raw_metadata = excluded.raw_metadata
-                WHERE messages.media_status IS NOT excluded.media_status
+                WHERE (
+                    CASE
+                        WHEN messages.media_status = 'archived' THEN 'archived'
+                        WHEN messages.media_status = 'cached_pending'
+                             AND excluded.media_status IN ('pending', 'none') THEN 'cached_pending'
+                        ELSE excluded.media_status
+                    END
+                ) IS NOT messages.media_status
                    OR (excluded.file_name != '' AND messages.file_name IS NOT excluded.file_name)
                    OR messages.raw_metadata IS NOT excluded.raw_metadata;
                 """,
@@ -759,6 +777,23 @@ class VaultDB:
             res["bookmarked"] = bool(res.get("bookmarked", 0))
             return res
 
+    def has_original_media(self, message_id: str) -> bool:
+        """Return True when ``message_id`` already has a non-thumbnail media row in ``media_files``."""
+        if not message_id:
+            return False
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT 1
+                FROM media_files
+                WHERE message_id = ? AND source_role != 'thumbnail'
+                LIMIT 1;
+                """,
+                (message_id,),
+            )
+            return cur.fetchone() is not None
+
     def register_media(
         self,
         media_id: str,
@@ -773,10 +808,25 @@ class VaultDB:
         vault_rel_path: str,
         source_role: str = "original",
     ) -> dict:
-        """Register archived media file in the vault."""
+        """Register archived media file in the vault without downgrading already-archived originals."""
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         with self._lock, self._conn:
             cur = self._conn.cursor()
+            if source_role == "thumbnail":
+                cur.execute(
+                    """
+                    SELECT media_id, message_id, chat_id, media_type, file_name, mime_type,
+                           format_name, size_bytes, sha256, vault_rel_path, source_role, archived_at
+                    FROM media_files
+                    WHERE message_id = ? AND source_role != 'thumbnail'
+                    LIMIT 1;
+                    """,
+                    (message_id,),
+                )
+                existing_orig = cur.fetchone()
+                if existing_orig is not None:
+                    return dict(existing_orig)
+
             cur.execute(
                 """
                 INSERT INTO media_files (
@@ -809,14 +859,35 @@ class VaultDB:
                     now_iso,
                 ),
             )
-            cur.execute(
-                """
-                UPDATE messages
-                SET media_status = 'archived'
-                WHERE message_id = ?;
-                """,
-                (message_id,),
-            )
+            if source_role != "thumbnail":
+                cur.execute(
+                    """
+                    DELETE FROM media_files
+                    WHERE message_id = ? AND source_role = 'thumbnail' AND media_id != ?;
+                    """,
+                    (message_id, media_id),
+                )
+                cur.execute(
+                    """
+                    UPDATE messages
+                    SET media_status = 'archived',
+                        file_name = CASE WHEN ? != '' THEN ? ELSE file_name END
+                    WHERE message_id = ?;
+                    """,
+                    (file_name, file_name, message_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE messages
+                    SET media_status = CASE
+                        WHEN media_status = 'archived' THEN 'archived'
+                        ELSE 'cached_pending'
+                    END
+                    WHERE message_id = ?;
+                    """,
+                    (message_id,),
+                )
 
         return {
             "media_id": media_id,
@@ -968,7 +1039,17 @@ class VaultDB:
                     me.extracted_json AS extracted_json
                 FROM messages m
                 LEFT JOIN chats c ON m.chat_id = c.chat_id
-                LEFT JOIN media_files mf ON m.message_id = mf.message_id
+                LEFT JOIN media_files mf
+                    ON m.message_id = mf.message_id
+                   AND (
+                       mf.source_role != 'thumbnail'
+                       OR NOT EXISTS (
+                           SELECT 1
+                           FROM media_files mf2
+                           WHERE mf2.message_id = m.message_id
+                             AND mf2.source_role != 'thumbnail'
+                       )
+                   )
                 LEFT JOIN media_files mf_stk
                     ON mf.media_id IS NULL
                    AND m.content_type = 'sticker'
@@ -1010,6 +1091,50 @@ class VaultDB:
                     d["extracted_fields"] = None
                 results.append(d)
             return results
+
+    def list_pending_media_messages(
+        self,
+        chat_id: str | None = None,
+        limit: int = 0,
+    ) -> list[dict]:
+        """Return synced LINE media messages still awaiting full original files (newest first)."""
+        with self._lock:
+            cur = self._conn.cursor()
+            params: list = []
+            where = ["message_id LIKE 'line_%'", "media_status IN ('cached_pending', 'pending')"]
+            if chat_id:
+                where.append("chat_id = ?")
+                params.append(chat_id)
+            limit_sql = "LIMIT ?" if limit and limit > 0 else ""
+            if limit and limit > 0:
+                params.append(int(limit))
+            cur.execute(
+                f"""
+                SELECT message_id, chat_id, timestamp_ms, content_type, file_name, media_status
+                FROM messages
+                WHERE {' AND '.join(where)}
+                ORDER BY timestamp_ms DESC
+                {limit_sql};
+                """,
+                params,
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_recent_messages(self, chat_id: str, limit: int = 80) -> list[dict]:
+        """Return the newest ``limit`` messages of ``chat_id`` ordered from newest to oldest."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT message_id, chat_id, sender_id, sender_name, timestamp_ms, content_type, text_content
+                FROM messages
+                WHERE chat_id = ?
+                ORDER BY timestamp_ms DESC
+                LIMIT ?;
+                """,
+                (chat_id, max(1, int(limit))),
+            )
+            return [dict(r) for r in cur.fetchall()]
 
     def list_media(
         self,

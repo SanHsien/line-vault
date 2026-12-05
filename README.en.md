@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **Windows 11 / 10 Native Pure GUI LINE Local Chat & Anti-Expiration Media Vault**  
-> Features LINE E2EE media decryption, `line-desktop-mcp` encrypted database bridge, permanent anti-expiration cache archiving, FTS5 full-text search, and bilingual AI chat insights with suggested replies.
+> Features LINE E2EE media decryption, built-in tear-free encrypted database snapshot reader and desktop window automation, permanent anti-expiration cache archiving, FTS5 full-text search, and bilingual AI chat insights with suggested replies.
 
 ---
 
@@ -55,7 +55,7 @@ LINE Desktop users frequently face critical frustrations:
 |                            |                                            |
 |                            v                                            |
 |       [ ⚙️ Settings & Sync Modal (In-App GUI) ]                         |
-|       - 🔐 Bridge line-desktop-mcp encrypted database reader            |
+|       - 🔐 Built-in tear-free encrypted database snapshot & build check |
 |       - 🔄 1-click scan of local LINE cache (%LOCALAPPDATA%\LINE\Data)  |
 |       - ⏱️ Background periodic sync & auto-archiving                   |
 |                                                                         |
@@ -68,7 +68,8 @@ LINE Desktop users frequently face critical frustrations:
 
 - **🖥️ 100% Pure GUI Desktop App**: Zero command-line knowledge required. Launches as an independent, frameless desktop application window with zero external web framework overhead.
 - **🛡️ Permanent Anti-Expiration Backup**: Adheres to LINE Encryption Overview v2.2, verifying 32-byte HMAC-SHA256 tags and decrypting AES-256-CTR ciphertext to ensure media never expires.
-- **🌉 `line-desktop-mcp` Reader Bridge**: Seamlessly bridges with local encrypted `.edb` / WAL snapshot readers to synchronize chats and capture decryption keys before files expire.
+- **🔐 Built-In Snapshot Reader & Native Desktop Automation**: Pure-Python + Win32 `ctypes` engine providing double-read `.edb` / `.edb-wal` stability snapshots, cumulative WAL checksum validation, `LINE.exe` build verification, 1-click chat window focus, and safe draft staging into LINE's composer (plus optional confirmed send with local `.edb` receipt verification and idempotency journal)—zero external scripts or bridges required.
+- **⚡ Automatic Original Promotion & Batch-Download Smart Matching**: Automatically inspects 2-level E2EE cache buckets (`Cache/.../m/<hex>/`), updated `.edb` local paths, and watched `Downloads` folders to promote pending thumbnails into full-resolution originals in the background or via 1-click **Upgrade Originals**, with strict non-downgrade protection across resyncs.
 - **🔍 Local FTS5 Full-Text Search**: Sub-millisecond composite queries across chat rooms, keywords, media types, and date ranges with live highlighting.
 - **🤖 Bilingual AI Conversation Analysis**:
   - **Summary**: Automatically condenses discussion topics and participants (in Traditional Chinese `zh-TW` or English `en`).
@@ -122,10 +123,10 @@ LINE Vault opens directly in a dedicated desktop window without keeping a comman
 
 Click the **「⚙️ 金庫與同步設定」 (Settings & Sync)** button in the top right header to manage all operations visually:
 
-1. **🔐 Sync LINE Encrypted Database (MCP)**:
-   - Provide the path to `line-desktop-mcp`'s `line-reader.py` (auto-detected by default).
-   - Configure sync days (e.g. past 14 days) and optional target chat name.
-   - Click to synchronize messages, decrypt keys, and save media into the vault.
+1. **🔐 Built-In LINE Encrypted Database Sync**:
+   - Zero external script configuration required; automatically detects `%LOCALAPPDATA%\LINE` with tear-free snapshot capture and client build verification.
+   - Optionally filter by target chat room name.
+   - Click to synchronize messages, decrypt keys, and save media into the vault (also runs incremental delta sync automatically on startup).
 2. **🔄 Scan Local LINE Cache**:
    - 1-click discovery and archiving of cached attachments in `%LOCALAPPDATA%\LINE\Data`.
 3. **⏱️ Background Auto-Poll**:

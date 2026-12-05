@@ -158,6 +158,16 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnClearDemo = document.getElementById("btnClearDemo");
   const txtExportReport = document.getElementById("txtExportReport");
   const btnExportReport = document.getElementById("btnExportReport");
+  const btnOpenInLine = document.getElementById("btnOpenInLine");
+  const btnUpgradeOriginals = document.getElementById("btnUpgradeOriginals");
+  const btnComposeLineReply = document.getElementById("btnComposeLineReply");
+  const lineReplyModal = document.getElementById("lineReplyModal");
+  const btnCloseLineReplyModal = document.getElementById("btnCloseLineReplyModal");
+  const btnCancelLineReply = document.getElementById("btnCancelLineReply");
+  const btnSubmitLineReply = document.getElementById("btnSubmitLineReply");
+  const lineReplyTargetChatName = document.getElementById("lineReplyTargetChatName");
+  const inputLineReplyText = document.getElementById("inputLineReplyText");
+  const chkLineReplyAutoSend = document.getElementById("chkLineReplyAutoSend");
   const btnDeleteChat = document.getElementById("btnDeleteChat");
   const txtDeleteChat = document.getElementById("txtDeleteChat");
   const txtAutoMonitor = document.getElementById("txtAutoMonitor");
@@ -189,6 +199,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const inputLineDataDir = document.getElementById("inputLineDataDir");
   const inputMediaStorageDir = document.getElementById("inputMediaStorageDir");
   const btnPickMediaDir = document.getElementById("btnPickMediaDir");
+  const inputLineDownloadDir = document.getElementById("inputLineDownloadDir");
+  const btnPickDownloadDir = document.getElementById("btnPickDownloadDir");
   const selectMediaSubfolderMode = document.getElementById("selectMediaSubfolderMode");
   const btnMigrateMediaLayout = document.getElementById("btnMigrateMediaLayout");
   const chkAutoStickers = document.getElementById("chkAutoStickers");
@@ -581,6 +593,9 @@ document.addEventListener("DOMContentLoaded", () => {
         activeChatTitle.textContent = t("noChatSelected");
         activeChatSubtitle.textContent = t("noChatSelectedSub");
         if (btnExportReport) btnExportReport.disabled = true;
+        if (btnOpenInLine) btnOpenInLine.disabled = true;
+        if (btnUpgradeOriginals) btnUpgradeOriginals.disabled = true;
+        if (btnComposeLineReply) btnComposeLineReply.disabled = true;
         if (btnDeleteChat) btnDeleteChat.disabled = true;
         centerMonitorToggle.disabled = true;
         centerMonitorToggle.checked = false;
@@ -610,6 +625,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (btnExportReport) {
       btnExportReport.disabled = false;
+    }
+    if (btnOpenInLine) {
+      btnOpenInLine.disabled = false;
+    }
+    if (btnUpgradeOriginals) {
+      btnUpgradeOriginals.disabled = false;
+    }
+    if (btnComposeLineReply) {
+      btnComposeLineReply.disabled = false;
     }
     if (btnDeleteChat) {
       btnDeleteChat.disabled = false;
@@ -1182,9 +1206,14 @@ document.addEventListener("DOMContentLoaded", () => {
           <span class="reply-tone">${escapeHtml(r.tone)}</span>
         </div>
         <div class="reply-text">${escapeHtml(r.text)}</div>
-        <button class="copy-reply-btn" onclick="copySuggestedReply(${JSON.stringify(r.text)})">
-          📋 複製回覆
-        </button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="copy-reply-btn" onclick="copySuggestedReply(${JSON.stringify(r.text)})">
+            📋 複製回覆
+          </button>
+          <button class="copy-reply-btn" onclick="openLineReplyModal(${JSON.stringify(r.text)})">
+            ✍️ 填入 LINE
+          </button>
+        </div>
       </div>
     `).join("");
 
@@ -1461,6 +1490,9 @@ document.addEventListener("DOMContentLoaded", () => {
           currentChatId = null;
           currentChat = null;
           if (btnExportReport) btnExportReport.disabled = true;
+          if (btnOpenInLine) btnOpenInLine.disabled = true;
+          if (btnUpgradeOriginals) btnUpgradeOriginals.disabled = true;
+          if (btnComposeLineReply) btnComposeLineReply.disabled = true;
           if (btnDeleteChat) btnDeleteChat.disabled = true;
           centerMonitorToggle.disabled = true;
           centerMonitorToggle.checked = false;
@@ -1747,7 +1779,14 @@ document.addEventListener("DOMContentLoaded", () => {
         hasGeminiApiKey = Boolean(data.has_gemini_api_key);
         settingsVaultDir.textContent = data.vault_dir || "line-vault";
         settingsFts5.textContent = data.fts5_enabled ? "已啟用 (毫秒級搜尋)" : "未支援 (使用 LIKE 模式)";
-        settingsLineStatus.textContent = data.line_detected ? "已偵測到本機 LINE" : "未偵測到 (可手動指定路徑)";
+        const cb = (data.line_desktop && data.line_desktop.client_build) || {};
+        if (cb.found) {
+          const verLabel = cb.version || cb.file_version || "未知版本";
+          const compatNote = cb.verified ? "已驗證相容" : "新版未列白名單，仍可同步";
+          settingsLineStatus.textContent = `LINE ${verLabel} (${compatNote})`;
+        } else {
+          settingsLineStatus.textContent = data.line_detected ? "已偵測到本機 LINE 資料" : "未偵測到 (可手動指定路徑)";
+        }
         if (!inputLineDataDir.value && data.line_path) {
           inputLineDataDir.value = data.line_path;
         }
@@ -1761,6 +1800,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (resSet.ok) {
         const cfg = await resSet.json();
         if (inputMediaStorageDir) inputMediaStorageDir.value = cfg.media_storage_dir || "";
+        if (inputLineDownloadDir) inputLineDownloadDir.value = cfg.line_download_dir || "";
         if (selectMediaSubfolderMode) selectMediaSubfolderMode.value = cfg.media_subfolder_mode || "flat";
         if (chkAutoStickers) chkAutoStickers.checked = !!cfg.auto_download_stickers;
         if (chkAutoImages) chkAutoImages.checked = !!cfg.auto_download_images;
@@ -1819,6 +1859,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (chkAutoVideos) chkAutoVideos.addEventListener("change", (e) => saveSettings({ auto_download_videos: e.target.checked }));
   if (chkAutoFiles) chkAutoFiles.addEventListener("change", (e) => saveSettings({ auto_download_files: e.target.checked }));
   if (inputMediaStorageDir) inputMediaStorageDir.addEventListener("change", (e) => saveSettings({ media_storage_dir: e.target.value.trim() }));
+  if (inputLineDownloadDir) inputLineDownloadDir.addEventListener("change", (e) => saveSettings({ line_download_dir: e.target.value.trim() }));
   if (selectMediaSubfolderMode) {
     selectMediaSubfolderMode.addEventListener("change", async (e) => {
       await saveSettings({ media_subfolder_mode: e.target.value });
@@ -2112,12 +2153,35 @@ document.addEventListener("DOMContentLoaded", () => {
         if (data.selected_path && inputMediaStorageDir) {
           inputMediaStorageDir.value = data.selected_path;
           saveSettings({ media_storage_dir: data.selected_path });
-          showToast(`已設定媒體存放目錄：${data.selected_path}`, "📁");
+          showToast("媒體存放目錄已更新: " + data.selected_path, "📂");
         }
       } catch (err) {
-        showToast("選擇資料夾失敗", "⚠️");
+        showToast("無法開啟目錄選擇器: " + err.message, "⚠️");
       } finally {
         btnPickMediaDir.disabled = false;
+      }
+    });
+  }
+
+  if (btnPickDownloadDir) {
+    btnPickDownloadDir.addEventListener("click", async () => {
+      try {
+        btnPickDownloadDir.disabled = true;
+        const res = await fetch("/api/pick-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ initial_dir: inputLineDownloadDir ? inputLineDownloadDir.value.trim() : "" }),
+        });
+        const data = await res.json();
+        if (data.selected_path && inputLineDownloadDir) {
+          inputLineDownloadDir.value = data.selected_path;
+          await saveSettings({ line_download_dir: data.selected_path });
+          showToast("已設定 LINE 批次下載監看資料夾: " + data.selected_path, "📥");
+        }
+      } catch (err) {
+        showToast("無法開啟目錄選擇器: " + err.message, "⚠️");
+      } finally {
+        btnPickDownloadDir.disabled = false;
       }
     });
   }
@@ -2558,7 +2622,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Purge any third-party browser extension DOM nodes appended to body
   function purgeInjectedExtensionNodes() {
-    const allowedIds = new Set(["settingsModal", "helpModal", "aboutModal", "conceptHelpModal", "geminiConfirmModal", "toastContainer"]);
+    const allowedIds = new Set([
+      "settingsModal",
+      "helpModal",
+      "aboutModal",
+      "conceptHelpModal",
+      "geminiConfirmModal",
+      "lineReplyModal",
+      "toastContainer",
+    ]);
     Array.from(document.body.children).forEach((el) => {
       if (el.tagName === "SCRIPT") return;
       if (el.classList.contains("app-header") || el.classList.contains("main-layout")) return;
@@ -2608,27 +2680,38 @@ document.addEventListener("DOMContentLoaded", () => {
       `
     },
     cached_pending: {
-      title_zh: "⏳ 什麼是「待快取備份」？如何自動下載原檔？",
-      title_en: "⏳ What is 'Pending Cache Backup'? How to get original files?",
-      badge_zh: "縮圖已安全保存・原檔需快取",
-      badge_en: "Thumbnail Saved・Original Awaiting Cache",
+      title_zh: "⏳ 什麼是「待快取備份」？如何批次補齊高畫質原檔？",
+      title_en: "⏳ Pending Original Backup & One-Click Batch Upgrade",
+      badge_tone: "amber",
+      badge_icon: "⏳",
+      badge_zh: "縮圖已永久保存・原檔待補齊",
+      badge_en: "Thumbnail Secured・Original Pending",
       body_zh: `
-        <p><b>LINE 官方的原圖傳輸與快取機制：</b></p>
+        <p><b>為什麼這筆媒體目前顯示「⏳ 待快取備份」？</b></p>
         <ul style="padding-left:18px;margin:6px 0;">
-          <li><b>縮圖已永久保存</b>：LINE 伺服器會自動先傳送預覽縮圖，<b>本系統已第一時間將該縮圖永久歸檔</b>至您的硬碟，即便超過 14~30 天官方過期，畫面也不會消失。</li>
-          <li><b>原檔為什麼還在等待？</b>LINE 桌面版預設<b>不會主動自動將所有完整高畫質原檔載入硬碟</b>，只有在使用者於 LINE 聊天室中<b>「點擊照片放大」或「點下載」</b>時，LINE 才會向伺服器拉取完整原檔。</li>
-          <li><b>如何自動升級成完整高畫質原檔？</b>只要您在 LINE 視窗中點開過那張照片或檔案，本程式在下一次同步時就會<b>全自動抓取該高畫質原檔並永久歸檔</b>，圖示將自動升級為「🛡️ 已永久保存」！</li>
+          <li><b>縮圖已第一時間永久防過期保存</b>：LINE 桌面版預設只自動同步預覽縮圖，本系統已將縮圖解密寫入硬碟，即使超過 LINE 官方 14～30 天期限也不會變灰破圖。</li>
+          <li><b>背景全自動打撈升級</b>：每次啟動增量同步與每 5 分鐘背景巡檢時，LINE Vault 都會自動掃描本機雙層加密快取（<code>Cache/.../m/&lt;hex&gt;/</code>）、<code>.edb</code> 已下載路徑與您的 <code>Downloads</code> 資料夾，發現原檔即<b>全自動升級為「🛡️ 已永久防過期備份」</b>（免手動逐張點開）。</li>
+          <li><b>未快取原檔的 3 秒整批補齊法</b>：若 LINE 雲端尚未過期，請點下方「<b>💬 在 LINE 開啟此聊天室</b>」→ 點聊天室右上角 <code>≡</code> → <b>「照片・影片」或「檔案」→ 全選 → 下載</b>，存檔後點「<b>⚡ 立即掃描補齊原檔</b>」即可整批自動配對歸檔！</li>
         </ul>
-        <div class="concept-help-tip">💡 批次密技：在 LINE 聊天室右上角開啟「相簿」或「照片／影片清單」，滑過或點擊載入，LINE Vault 就會全數自動接手永久歸檔！</div>
+        <div class="concept-help-actions">
+          <button type="button" class="btn btn-sm btn-outline" data-concept-action="open-line">💬 在 LINE 開啟此聊天室（全選下載）</button>
+          <button type="button" class="btn btn-sm btn-primary" data-concept-action="upgrade-now">⚡ 立即掃描快取與下載資料夾補齊原檔</button>
+          <button type="button" class="btn btn-sm btn-outline" data-concept-action="pick-and-upgrade">📂 指定批次下載資料夾補齊...</button>
+        </div>
+        <div class="concept-help-tip">💡 若訊息已超過 LINE 伺服器保存期限（約 14～30 天）且從未載入過原檔，雲端原檔已由官方清除，但您金庫內的預覽圖仍會永久保留。</div>
       `,
       body_en: `
-        <p><b>How LINE Media Delivery & Caching Works:</b></p>
+        <p><b>Why does this item show 'Pending Cache Backup'?</b></p>
         <ul style="padding-left:18px;margin:6px 0;">
-          <li><b>Thumbnail is Permanently Saved</b>: LINE automatically sends thumbnails first. <b>LINE Vault has already permanently archived this thumbnail</b> to your disk so it will never expire or turn grey.</li>
-          <li><b>Why is the original pending?</b> The desktop LINE app does not auto-download high-resolution original files until you <b>click to enlarge or download</b> in the chat.</li>
-          <li><b>How to get original files?</b> Simply view/enlarge the photo in LINE once. Next time LINE Vault syncs, it will <b>automatically grab the original file</b> and promote the status to '🛡️ Permanently Archived'!</li>
+          <li><b>Thumbnail Permanently Secured</b>: Desktop LINE only syncs thumbnails by default. LINE Vault has already saved the thumbnail so it will never turn grey after 14-30 days.</li>
+          <li><b>Automatic Background Promotion</b>: Every startup and 5-minute sync automatically inspects 2-level E2EE cache buckets (<code>Cache/.../m/&lt;hex&gt;/</code>), <code>.edb</code> local paths, and your <code>Downloads</code> folder to promote originals to <b>'🛡️ Permanently Archived'</b>.</li>
+          <li><b>3-Second Batch Download (No One-by-One Clicking)</b>: Click <b>'Open Chat in LINE'</b> below -> top-right menu <code>≡</code> -> <b>Photos/Videos or Files -> Select All -> Download</b>, then click <b>'Scan & Upgrade Originals Now'</b>!</li>
         </ul>
-        <div class="concept-help-tip">💡 Pro Tip: Open 'Photos / Videos' in the LINE chat sidebar and scroll through; LINE Vault will automatically archive all original files!</div>
+        <div class="concept-help-actions">
+          <button type="button" class="btn btn-sm btn-outline" data-concept-action="open-line">💬 Open Chat in LINE (Batch Save)</button>
+          <button type="button" class="btn btn-sm btn-primary" data-concept-action="upgrade-now">⚡ Scan Cache & Downloads Now</button>
+          <button type="button" class="btn btn-sm btn-outline" data-concept-action="pick-and-upgrade">📂 Choose Batch Download Folder...</button>
+        </div>
       `
     },
     archived_media: {
@@ -2838,10 +2921,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (conceptModalBody) {
       const badgeText = isEn ? (topic.badge_en || topic.badge_zh) : topic.badge_zh;
+      const badgeIcon = topic.badge_icon || "📌";
+      const badgeClass = topic.badge_tone === "amber" ? "concept-help-badge badge-amber" : "concept-help-badge";
       const htmlBody = isEn ? (topic.body_en || topic.body_zh) : topic.body_zh;
       conceptModalBody.innerHTML = `
         <div class="concept-help-section">
-          <div class="concept-help-badge">📌 ${escapeHtml(badgeText)}</div>
+          <div class="${badgeClass}">${escapeHtml(badgeIcon)} ${escapeHtml(badgeText)}</div>
           ${htmlBody}
         </div>
       `;
@@ -2913,6 +2998,231 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Initial Load
+  // Built-in LINE Desktop Open Chat & Reply Staging / Verified Send
+  let activeReplyIdempotencyKey = "";
+
+  function makeReplyIdempotencyKey() {
+    return `rv_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function syncReplySubmitLabel() {
+    if (!btnSubmitLineReply) return;
+    btnSubmitLineReply.textContent =
+      chkLineReplyAutoSend && chkLineReplyAutoSend.checked
+        ? "🚀 送出至 LINE 並驗證本機回執"
+        : "✍️ 填入 LINE 輸入框";
+  }
+
+  window.openLineReplyModal = function(initialText) {
+    if (!currentChatId || !currentChat) {
+      showToast("請先選擇左側聊天室", "⚠️");
+      return;
+    }
+    if (!lineReplyModal) return;
+    activeReplyIdempotencyKey = makeReplyIdempotencyKey();
+    if (lineReplyTargetChatName) lineReplyTargetChatName.textContent = currentChat.chat_name || currentChatId;
+    if (inputLineReplyText) inputLineReplyText.value = initialText || "";
+    if (chkLineReplyAutoSend) chkLineReplyAutoSend.checked = false;
+    syncReplySubmitLabel();
+    lineReplyModal.style.display = "flex";
+    if (inputLineReplyText) inputLineReplyText.focus();
+  };
+
+  if (chkLineReplyAutoSend) {
+    chkLineReplyAutoSend.addEventListener("change", syncReplySubmitLabel);
+  }
+  if (inputLineReplyText) {
+    inputLineReplyText.addEventListener("input", () => {
+      activeReplyIdempotencyKey = makeReplyIdempotencyKey();
+    });
+  }
+  if (btnComposeLineReply) {
+    btnComposeLineReply.addEventListener("click", () => window.openLineReplyModal(""));
+  }
+  if (btnCloseLineReplyModal) {
+    btnCloseLineReplyModal.addEventListener("click", () => {
+      if (lineReplyModal) lineReplyModal.style.display = "none";
+    });
+  }
+  if (btnCancelLineReply) {
+    btnCancelLineReply.addEventListener("click", () => {
+      if (lineReplyModal) lineReplyModal.style.display = "none";
+    });
+  }
+  if (lineReplyModal) {
+    lineReplyModal.addEventListener("click", (e) => {
+      if (e.target === lineReplyModal) lineReplyModal.style.display = "none";
+    });
+  }
+
+  async function runUpgradeOriginals(opts) {
+    const options = opts || {};
+    const pickFolderFirst = Boolean(options.pickFolderFirst);
+    const scopeToCurrentChat = Boolean(options.scopeToCurrentChat);
+    try {
+      if (pickFolderFirst) {
+        const resPick = await fetch("/api/pick-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ initial_dir: inputLineDownloadDir ? inputLineDownloadDir.value.trim() : "" }),
+        });
+        const pickData = await resPick.json();
+        if (!pickData.selected_path) {
+          return;
+        }
+        if (inputLineDownloadDir) inputLineDownloadDir.value = pickData.selected_path;
+        await saveSettings({ line_download_dir: pickData.selected_path });
+      }
+
+      if (btnUpgradeOriginals) btnUpgradeOriginals.disabled = true;
+      const targetChatId = scopeToCurrentChat && currentChatId ? currentChatId : "";
+      const cacheDir = inputLineDataDir ? inputLineDataDir.value.trim() : "";
+      const res = await fetch("/api/upgrade-originals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: targetChatId,
+          cache_dir: cacheDir,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "原檔掃描補齊失敗");
+      }
+      const upg = data.upgrade || {};
+      const total = Number(upg.upgraded_total || 0);
+      if (total > 0) {
+        showToast(
+          `已自動補齊並升級 ${total} 筆完整高畫質原檔（快取 ${upg.from_e2ee_cache || 0}・本機路徑 ${upg.from_edb_path || 0}・下載區 ${upg.from_download_dir || 0}）！`,
+          "🛡️"
+        );
+        await fetchStatus();
+        await fetchChats();
+        loadCenterContent();
+      } else {
+        showToast(
+          `已完成掃描（檢查 ${upg.inspected_messages || 0} 筆待快取項目），目前本機尚無新落地的原檔；可先在 LINE 聊天室右上角「照片・影片 → 全選下載」後再試。`,
+          "ℹ️"
+        );
+      }
+    } catch (err) {
+      showToast("補齊原檔失敗: " + err.message, "❌");
+    } finally {
+      if (btnUpgradeOriginals) btnUpgradeOriginals.disabled = !currentChatId;
+    }
+  }
+
+  if (btnUpgradeOriginals) {
+    btnUpgradeOriginals.addEventListener("click", () => {
+      runUpgradeOriginals({ pickFolderFirst: false, scopeToCurrentChat: Boolean(currentChatId) });
+    });
+  }
+
+  document.addEventListener("click", async (e) => {
+    const actionBtn = e.target.closest("[data-concept-action]");
+    if (!actionBtn) return;
+    e.preventDefault();
+    const act = actionBtn.getAttribute("data-concept-action");
+    if (act === "open-line") {
+      if (!currentChatId || !currentChat) {
+        showToast("請先在左側點選一個聊天室，即可直接喚醒對應 LINE 視窗", "⚠️");
+        return;
+      }
+      closeConceptHelp();
+      if (btnOpenInLine) btnOpenInLine.click();
+    } else if (act === "upgrade-now") {
+      actionBtn.disabled = true;
+      try {
+        await runUpgradeOriginals({ pickFolderFirst: false, scopeToCurrentChat: Boolean(currentChatId) });
+        closeConceptHelp();
+      } finally {
+        actionBtn.disabled = false;
+      }
+    } else if (act === "pick-and-upgrade") {
+      actionBtn.disabled = true;
+      try {
+        await runUpgradeOriginals({ pickFolderFirst: true, scopeToCurrentChat: Boolean(currentChatId) });
+        closeConceptHelp();
+      } finally {
+        actionBtn.disabled = false;
+      }
+    }
+  });
+
+  if (btnOpenInLine) {
+    btnOpenInLine.addEventListener("click", async () => {
+      if (!currentChatId || !currentChat) return;
+      btnOpenInLine.disabled = true;
+      try {
+        const res = await fetch("/api/line-desktop/open-chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: currentChatId,
+            expected_chat_name: currentChat.chat_name,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          showToast(`已在桌面版 LINE 開啟「${data.chat_name}」`, "💬");
+        } else {
+          showToast(data.error || "無法開啟 LINE 視窗", "⚠️");
+        }
+      } catch (err) {
+        showToast("開啟 LINE 視窗失敗: " + err.message, "❌");
+      } finally {
+        btnOpenInLine.disabled = !currentChatId;
+      }
+    });
+  }
+
+  if (btnSubmitLineReply) {
+    btnSubmitLineReply.addEventListener("click", async () => {
+      if (!currentChatId || !currentChat) return;
+      const msgText = inputLineReplyText ? inputLineReplyText.value.trim() : "";
+      if (!msgText) {
+        showToast("請先輸入欲填入的文字內容", "⚠️");
+        return;
+      }
+      const autoSend = Boolean(chkLineReplyAutoSend && chkLineReplyAutoSend.checked);
+      btnSubmitLineReply.disabled = true;
+      try {
+        const res = await fetch("/api/line-desktop/reply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: currentChatId,
+            expected_chat_name: currentChat.chat_name,
+            message: msgText,
+            mode: autoSend ? "send" : "stage",
+            confirmed: autoSend,
+            idempotency_key: activeReplyIdempotencyKey || makeReplyIdempotencyKey(),
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          if (lineReplyModal) lineReplyModal.style.display = "none";
+          if (data.status === "RECORDED_LOCAL") {
+            showToast(`已送出至「${data.chat_name}」並通過本機資料庫回執核對`, "✅");
+            await fetchChats();
+            loadCenterContent();
+          } else if (data.status === "SENT_UNCONFIRMED_LOCAL") {
+            showToast(`已送出按鍵至「${data.chat_name}」（本機 WAL 尚未寫入回執，請於 LINE 視窗確認）`, "ℹ️");
+          } else {
+            showToast(`已將草稿填入「${data.chat_name}」的 LINE 輸入框（請至 LINE 按 Enter 送出）`, "✍️");
+          }
+        } else {
+          showToast(data.error || "LINE 桌面操作未完成", "⚠️");
+        }
+      } catch (err) {
+        showToast("LINE 桌面操作失敗: " + err.message, "❌");
+      } finally {
+        btnSubmitLineReply.disabled = false;
+        syncReplySubmitLabel();
+      }
+    });
+  }
+
   updateLanguageUI();
   applyTheme(currentThemeMode);
   fetchStatus().finally(() => {

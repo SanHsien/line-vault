@@ -111,6 +111,47 @@ def test_redactor_masks_taiwan_pii_cards_and_secrets():
     assert counts["total"] >= 7
 
 
+def test_redactor_private_keys_and_bank_accounts_are_redacted():
+    pem = (
+        "前文 -----BEGIN RSA PRIVATE KEY-----\nMIIEabc\n-----END RSA PRIVATE KEY----- 中段 "
+        "-----BEGIN PRIVATE KEY-----\nxyz\n-----END PRIVATE KEY----- 後文"
+    )
+    redacted, counts = redact_sensitive_text(pem)
+    assert "MIIEabc" not in redacted and "xyz" not in redacted
+    assert redacted.count("[REDACTED_SECRET]") == 2
+    assert redacted.startswith("前文 ") and redacted.endswith(" 後文")
+    assert counts["secret"] == 2
+
+    unterminated = "-----BEGIN PRIVATE KEY-----\nabc 沒有結尾"
+    kept, kept_counts = redact_sensitive_text(unterminated)
+    assert kept == unterminated
+    assert kept_counts["secret"] == 0
+
+    for sample in ("帳號：1234-5678-9012", "帳號 12345678901", "銀行帳號:　12345678901"):
+        out, c = redact_sensitive_text(sample)
+        assert "[REDACTED_ACCOUNT]" in out, sample
+        assert c["bank_account"] == 1
+
+
+def test_redactor_is_linear_on_codeql_redos_inputs():
+    """CodeQL #14 / #15: repeated PEM headers and long space runs must not backtrack."""
+    import time
+
+    payloads = [
+        "-----BEGIN PRIVATE KEY-----" * 20000,
+        "帳號" + " " * 50000 + "x",
+        "帳號" + "　" * 50000 + "x",
+        ("帳號" + " " * 200) * 500,
+        "a." * 25000 + "!",
+        "a@" + "b." * 25000 + "1",
+        'api_key = "' + "x" * 40000,
+    ]
+    for payload in payloads:
+        started = time.perf_counter()
+        redact_sensitive_text(payload)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 2.0, (payload[:30], elapsed)
+
 def test_public_settings_mask_secrets_and_reset_llm_egress_on_host_change(tmp_path: Path):
     db = VaultDB(tmp_path / "vault.db")
     try:

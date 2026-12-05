@@ -45,7 +45,7 @@
 
 ## ADR-004: 與 `line-desktop-mcp` (`line-reader.py`) 的安全子行程橋接
 
-- **狀態**：已採用 (Accepted)
+- **狀態**：已由 ADR-013 取代 (Superseded by ADR-013)
 - **背景**：Windows LINE 桌面版將對話與金鑰保存在加密的 `.edb` / WAL 資料庫中。`line-desktop-mcp` 已具備受限唯讀記憶體探針與解碼能力。
 - **決策**：
   - 在 `MediaArchiver` 實作 `sync_from_mcp_reader` 方法，透過標準 `subprocess.run`（無 `shell=True`）呼叫 `line-reader.py`。
@@ -150,6 +150,19 @@
   2. 模型檔（`tiny` / `base` / `small` GGML weights）**不進 git repo**；僅於使用者在設定頁主動下載或首次點擊語音訊息「🎙️ 離線轉繁中字幕」時下載至 `<vault_dir>/models/` `.part` 暫存檔，強制比對內建官方 HuggingFace `ggerganov/whisper.cpp` **SHA-256 雜湊**，不符即刻刪除並拒絕載入。
   3. 透過標準庫 `wave` + `numpy` 直接解碼／重採樣 PCM WAV 至 16 kHz mono `float32`（其餘壓縮音訊呼叫 `ffmpeg`），關閉 stderr 重導與進度輸出確保 PyInstaller `--noconsole` 模式安全，將繁簡正規化後的字幕存於 `audio_transcripts` SQLite 資料表供離線快取顯示。
 - **後果**：獨立 Windows 執行檔 `LINE-Vault-win64.exe` 由 `v1.5.0` 的 **`14,892,385` bytes（`14.20 MiB`）** 增加至 `v1.6.0` 的 **`32,285,608` bytes（`30.79 MiB`）**（`+17,393,223` bytes），仍在單檔快速啟動合理範圍內，且語音轉譯全程於使用者本機離線執行。
+
+---
+
+## ADR-013: 將 `line-desktop-mcp` 穩定性快照、版本檢查與桌面視窗互動原生內建並退役外部橋接
+
+- **狀態**：已採用 (Accepted)
+- **背景**：使用者於 2026-12-05 指示解決 CodeQL #14／#15 多項式正規表示式告警，並依序落地「方案 A（防撕裂快照與版本校驗）」與「方案 B（開窗、填入回覆草稿與確認後發送）」，且明確規定**將 `SanHsien/line-desktop-mcp` 核心能力直接移植進 `line-vault` 內建，禁止使用外部行程呼叫或 MCP 橋接**。
+- **決策**：
+  1. **CodeQL `py/polynomial-redos` 線性化（`line_vault/redactor.py`）**：將 PEM 私鑰遮罩改為有界標頭正規表示式搭配 `str.find("-----END ")` 單趟掃描（消除重複未閉合標頭之二次回溯，修復 #14）；將銀行帳號標籤後之空白與冒號拆為有界互斥區段 `([ \t\u3000]{0,16}(?:[:：][ \t\u3000]{0,16})?)`（修復 #15），並一併消除 `_EMAIL_RE` 與 `_KV_SECRET_RE` 的重疊字邊界回溯。
+  2. **方案 A 純 Python 內建（`line_vault/line_snapshot.py`、`line_vault/line_client_compat.py`、`line_vault/line_reader.py`）**：移植 `DB1 -> WAL1 -> WAL2 -> DB2` 雙讀穩定性快照、reparse point 攔截、SQLite WAL 累積校驗碼與 salt 世代驗證（自動截斷未提交尾部與舊世代殘留頁），以及 `LINE.exe` PE 版本與 SHA-256 白名單檢查；移除 `archiver.py` 與 `server.py` 對外部 `line-reader.py` 的 `subprocess.run` 橋接。
+  3. **方案 B 純 Python + Win32 `ctypes` 內建（`line_vault/line_desktop_actor.py`）**：完全不依賴 Node.js、AutoHotkey 或外部驅動，以 `user32.dll`／`kernel32.dll` 實作跨行程操作鎖（`msvcrt.locking`）、精確視窗鎖定（優先綁定已開啟之同名獨立聊天視窗，同名聊天室未開獨立視窗時強制攔截 `LINE_DETACHED_WINDOW_REQUIRED`）、每次點擊與送鍵前重驗焦點／PID／矩形／`WindowFromPoint` 視窗歸屬、序號保護剪貼簿還原（`GetClipboardSequenceNumber`），以及預設僅填入草稿不按 Enter（`mode="stage"`）與勾選二次確認後送出並透過內建讀取器核對本機 `.edb` 回執（`RECORDED_LOCAL` + 冪等日誌防重送）。
+  4. **待快取原檔雙層打撈、批次下載智慧配對與防降級閉環（`line_vault/db.py`、`line_vault/archiver.py`、`line_vault/line_reader.py`）**：修復 `Cache/<acct>/<sha1(chat_id)>/m/<hex>/*.eimg` 雙層目錄漏掃與 `LINE\Data` 兄弟 `Cache` 解析，於增量與手動同步內建 `upgrade_pending_originals()`，自動結合 `.edb` 新落地路徑、雙層 E2EE 快取預索引及本機 `Downloads`（含自訂 `line_download_dir`）的檔名／位元組大小／影像像素尺寸精確配對，將 `cached_pending` 無損升級為 `archived` 原檔並強制禁止後續重同步降級覆寫。
+- **後果**：`LINE-Vault-win64.exe` 維持單一執行檔免安裝外部工具之優勢，同時兼具防過期長期歸檔、原檔批次補齊閉環、防撕裂資料庫讀取與安全的桌面互動能力。
 
 ---
 
