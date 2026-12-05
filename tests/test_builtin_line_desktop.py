@@ -29,6 +29,7 @@ from line_vault.line_reader import (
     _page_iv,
     decrypt_edb_and_wal_to_sqlite_with_meta,
     derive_edb_key,
+    open_sqlite_from_bytes,
 )
 from line_vault.line_snapshot import SnapshotError, _wal_checksum, capture_snapshot, validate_wal
 from line_vault.server import create_server
@@ -113,11 +114,10 @@ def test_snapshot_capture_validates_committed_wal_and_discards_stale_tail(tmp_pa
     assert meta["wal"]["tailReason"] == "salt_mismatch"
     assert meta["wal"]["tailBytesDiscarded"] == len(stale_tail)
 
-    mem = sqlite3.connect(":memory:")
-    mem.deserialize(bytes(decrypted))
-    row = mem.execute("SELECT val FROM items WHERE id = 1").fetchone()
-    mem.close()
-    assert row == ("v2_from_committed_wal",)
+    for use_fallback in (False, True):
+        with open_sqlite_from_bytes(decrypted, force_tempfile=use_fallback) as mem:
+            row = mem.execute("SELECT val FROM items WHERE id = 1").fetchone()
+            assert row == ("v2_from_committed_wal",)
 
 
 def test_snapshot_reports_invalid_wal_instead_of_silently_hiding_it(tmp_path: Path):
