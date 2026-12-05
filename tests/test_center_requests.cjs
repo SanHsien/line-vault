@@ -198,3 +198,53 @@ test("startup sync banner keeps polling past 60 attempts and hides on completion
   assert.equal(chatsRefreshed, true);
   assert.match(toastMsg, /新增 3 則訊息/);
 });
+
+test("built-in LINE reply modal defaults to safe draft staging and updates submit label on auto-send toggle", () => {
+  const fnSync = appFunction("syncReplySubmitLabel");
+  const fnKey = appFunction("makeReplyIdempotencyKey");
+  const btn = { textContent: "" };
+  const chk = { checked: false };
+  const ctx = vm.createContext({
+    btnSubmitLineReply: btn,
+    chkLineReplyAutoSend: chk,
+    Date,
+    Math,
+  });
+  vm.runInContext(fnSync + "\n" + fnKey, ctx);
+  ctx.syncReplySubmitLabel();
+  assert.match(btn.textContent, /填入 LINE 輸入框/);
+  chk.checked = true;
+  ctx.syncReplySubmitLabel();
+  assert.match(btn.textContent, /送出至 LINE/);
+  const k1 = ctx.makeReplyIdempotencyKey();
+  const k2 = ctx.makeReplyIdempotencyKey();
+  assert.match(k1, /^rv_/);
+  assert.notEqual(k1, k2);
+});
+
+test("DOM extension sanitizer preserves lineReplyModal and cached_pending help offers batch upgrade actions", () => {
+  const fnPurge = appFunction("purgeInjectedExtensionNodes");
+  const removed = [];
+  const makeNode = (id) => ({
+    id,
+    tagName: "DIV",
+    classList: { contains: () => false },
+    remove() {
+      removed.push(id);
+    },
+  });
+  const children = [makeNode("lineReplyModal"), makeNode("conceptHelpModal"), makeNode("rogueExtNode")];
+  const ctx = vm.createContext({
+    document: { body: { children } },
+    Array,
+    Set,
+  });
+  vm.runInContext(fnPurge, ctx);
+  ctx.purgeInjectedExtensionNodes();
+  assert.deepEqual(removed, ["rogueExtNode"]);
+
+  assert.match(app, /badge_tone:\s*"amber"/);
+  assert.match(app, /data-concept-action="upgrade-now"/);
+  assert.match(app, /data-concept-action="open-line"/);
+  assert.doesNotMatch(app, /點擊照片放大/);
+});

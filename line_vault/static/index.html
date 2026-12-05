@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LINE Vault - 本地對話與防過期媒體中心</title>
-  <link rel="stylesheet" href="/styles.css?v=1.6.2">
+  <link rel="stylesheet" href="/styles.css?v=1.7.0">
 </head>
 <body>
   <!-- Top App Header -->
@@ -14,7 +14,7 @@
         <span class="logo-icon">🛡️</span>
       </div>
       <div class="title-box">
-        <h1>LINE Vault <span class="badge-beta" id="mainAppVersionBadge">v1.6.2</span></h1>
+        <h1>LINE Vault <span class="badge-beta" id="mainAppVersionBadge">v1.7.0</span></h1>
         <p class="subtitle" id="i18nSubtitle">Windows 11 本地對話與防過期媒體管理中心</p>
       </div>
     </div>
@@ -115,6 +115,15 @@
         </div>
 
         <div class="center-header-actions" style="display:flex;align-items:center;gap:10px;">
+          <button id="btnOpenInLine" class="btn btn-sm btn-outline" title="在桌面版 LINE 喚醒並開啟此聊天室" disabled>
+            <span class="btn-icon">💬</span> <span id="txtOpenInLine">在 LINE 開啟</span>
+          </button>
+          <button id="btnUpgradeOriginals" class="btn btn-sm btn-outline" title="掃描本機快取與下載資料夾，自動將待快取媒體升級為完整高畫質原檔" disabled>
+            <span class="btn-icon">⚡</span> <span id="txtUpgradeOriginals">補齊原檔</span>
+          </button>
+          <button id="btnComposeLineReply" class="btn btn-sm btn-outline" title="撰寫草稿並填入桌面版 LINE 輸入框" disabled>
+            <span class="btn-icon">✍️</span> <span id="txtComposeLineReply">填入 LINE 草稿</span>
+          </button>
           <button id="btnExportReport" class="btn btn-sm btn-outline" title="匯出 Markdown 或 JSON 報告" disabled>
             <span class="btn-icon">📥</span> <span id="txtExportReport">匯出報告</span>
           </button>
@@ -224,8 +233,8 @@
             <span id="settingsLineStatus" class="val tag-blue">檢查中...</span>
           </div>
           <div class="settings-status-item">
-            <span class="label">內建讀取引擎：</span>
-            <span class="val tag-green">已內建 (免外部腳本)</span>
+            <span class="label">內建引擎：</span>
+            <span class="val tag-green">防撕裂快照解密 + 桌面互動已內建</span>
           </div>
         </div>
 
@@ -248,6 +257,16 @@
           <div class="settings-form-row">
             <input type="text" id="inputMediaStorageDir" placeholder="預設：line-vault/media" style="flex: 1;" />
             <button id="btnPickMediaDir" class="btn btn-outline" style="width: auto; white-space: nowrap;">
+              <span>📁 選擇資料夾</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-form-group">
+          <label>📥 LINE 批次下載監看資料夾（選填・預設自動監看系統 Downloads，全選下載原檔後自動配對升級）：<button type="button" class="btn-help" data-help="cached_pending" title="查看原檔自動補齊機制">?</button></label>
+          <div class="settings-form-row">
+            <input type="text" id="inputLineDownloadDir" placeholder="預設自動偵測：Downloads / Downloads\LINE" style="flex: 1;" />
+            <button type="button" id="btnPickDownloadDir" class="btn btn-outline" style="width: auto; white-space: nowrap;">
               <span>📁 選擇資料夾</span>
             </button>
           </div>
@@ -512,7 +531,7 @@
               <ul class="help-list">
                 <li><b>🔄 掃描本機 LINE 快取資料夾</b>：自動掃描 <code>%LOCALAPPDATA%\LINE\Data</code>，透過 Magic Bytes 自動辨識並解密還原相片、影片與文件，永久防過期保存。</li>
                 <li><b>📄 匯入 LINE 文字對話紀錄 (.txt)</b>：將 LINE 匯出的 <code>.txt</code> 聊天備份直接選檔匯入，立即轉為可搜尋對話並產生 AI 摘要。</li>
-                <li><b>🔐 同步 LINE 加密資料庫 (MCP)</b>：搭配 <code>line-desktop-mcp</code> 引擎同步本機對話紀錄。</li>
+                <li><b>🔐 內建同步 LINE 加密資料庫</b>：透過內建雙讀防撕裂快照與 wxSQLite3 解密引擎同步本機對話紀錄與媒體（免安裝任何外部工具）。</li>
               </ul>
               <button id="btnHelpOpenSettings" class="btn btn-secondary btn-sm" style="margin-top:8px;">
                 <span>⚙️ 開啟金庫與同步設定</span>
@@ -555,7 +574,7 @@
           <div class="settings-status-grid" style="margin-top:12px;">
             <div class="settings-status-item">
               <span class="label">目前版本：</span>
-              <span class="val tag-green" id="aboutVersion">v1.6.2</span>
+              <span class="val tag-green" id="aboutVersion">v1.7.0</span>
             </div>
             <div class="settings-status-item">
               <span class="label">開發作者：</span>
@@ -621,7 +640,37 @@
     </div>
   </div>
 
-  <script src="/app.js?v=1.6.2"></script>
+  <!-- Built-in LINE Desktop Reply Staging / Verified Send Modal -->
+  <div id="lineReplyModal" class="modal-overlay" style="display: none;">
+    <div class="modal-card concept-modal-card">
+      <div class="modal-header">
+        <h3>✍️ 內建桌面互動：填入草稿或回覆至 LINE</h3>
+        <button id="btnCloseLineReplyModal" class="modal-close-btn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="status-info-box" style="margin-top:0;margin-bottom:10px;color:var(--text-main);">
+          <div>目標聊天室：<b id="lineReplyTargetChatName">—</b></div>
+          <div style="font-size:12px;color:var(--text-sub);margin-top:4px;">
+            內建 Win32 視窗焦點與歸屬守衛將鎖定對應 LINE 視窗（優先使用已開啟的獨立聊天視窗，並自動保護還原剪貼簿）。
+          </div>
+        </div>
+        <div class="settings-form-group" style="margin-bottom:10px;">
+          <label for="inputLineReplyText" style="font-size:12px;">回覆內容（支援多行）：</label>
+          <textarea id="inputLineReplyText" rows="4" style="width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-card);color:var(--text-main);font-size:13px;resize:vertical;" placeholder="請輸入欲填入 LINE 輸入框的文字..."></textarea>
+        </div>
+        <label style="display:flex;align-items:flex-start;gap:6px;font-size:12px;cursor:pointer;color:var(--text-main);">
+          <input type="checkbox" id="chkLineReplyAutoSend" style="margin-top:3px;" />
+          <span>填入後直接送出（按 Enter），並以內建讀取引擎核對本機 <code>.edb</code> 回執與冪等防重送（預設不勾選：僅填入輸入框由本人確認送出）</span>
+        </label>
+      </div>
+      <div class="modal-footer" style="padding:12px 20px;background:var(--bg-card);border-top:1px solid var(--border-color);display:flex;justify-content:flex-end;gap:8px;">
+        <button id="btnCancelLineReply" class="btn btn-outline">取消</button>
+        <button id="btnSubmitLineReply" class="btn btn-primary">✍️ 填入 LINE 輸入框</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=1.7.0"></script>
 
   <!-- Concept / Feature Explanation Modal -->
   <div id="conceptHelpModal" class="modal-overlay" style="display: none;">

@@ -8,8 +8,6 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess
-import sys
 import urllib.error
 import urllib.request
 import zipfile
@@ -310,7 +308,12 @@ class MediaArchiver:
         thumb_path: Path | str | None = None,
     ) -> dict:
         """Scan LINE cache directory for a candidate matching declared_bytes + 32, decrypt, and archive."""
+        if self.db.has_original_media(message_id):
+            return {"status": "already_archived", "message_id": message_id}
+
         root = Path(cache_root).resolve()
+        if root.name.lower() == "data" and (root.parent / "Cache").is_dir():
+            root = (root.parent / "Cache").resolve()
         if not root.exists():
             return {"status": "cache_root_not_found", "message_id": message_id}
 
@@ -320,7 +323,8 @@ class MediaArchiver:
         # Candidate paths to inspect (only when declared_bytes > 0 and material_b64)
         candidate_paths: list[Path] = []
         if declared_bytes > 0 and material_b64:
-            # 1. Standard LINE 26.x cache pattern: <account_bucket>/<chat_hash>/m/
+            # 1. Standard LINE 26.x cache pattern: <account_bucket>/<chat_hash>/m/<hex>/<name>.eimg
+            #    (originals live one level below ``m``; scanning only ``m`` itself never matched).
             has_chat_bucket = False
             for bucket in root.glob(f"*/{chat_hash}"):
                 if bucket.is_dir():
@@ -328,9 +332,11 @@ class MediaArchiver:
                     m_dir = bucket / "m"
                     if m_dir.is_dir():
                         try:
-                            for match in m_dir.iterdir():
-                                if match.is_file() and match.stat().st_size == expected_size:
-                                    candidate_paths.append(match)
+                            for entry in m_dir.iterdir():
+                                sub_files = entry.iterdir() if entry.is_dir() else (entry,)
+                                for match in sub_files:
+                                    if match.is_file() and match.stat().st_size == expected_size:
+                                        candidate_paths.append(match)
                         except OSError:
                             continue
 
@@ -407,13 +413,14 @@ class MediaArchiver:
 
                     if not self.db.get_chat(chat_id):
                         self.db.upsert_chat(chat_id=chat_id, chat_name=chat_id)
-                    # Ensure message row exists and mark as cached_pending before registering media FK
-                    self.db.upsert_message(
-                        message_id=message_id,
-                        chat_id=chat_id,
-                        media_status="cached_pending",
-                        file_name=fallback_filename or "",
-                    )
+                    # Ensure message row exists before registering media FK without clobbering existing metadata
+                    if self.db.get_message_timestamp_ms(message_id) is None:
+                        self.db.upsert_message(
+                            message_id=message_id,
+                            chat_id=chat_id,
+                            media_status="cached_pending",
+                            file_name=fallback_filename or "",
+                        )
                     record = self.db.register_media(
                         media_id=media_id,
                         message_id=message_id,
@@ -426,12 +433,6 @@ class MediaArchiver:
                         sha256=info["sha256"],
                         vault_rel_path=rel_path,
                         source_role="thumbnail",
-                    )
-                    self.db.upsert_message(
-                        message_id=message_id,
-                        chat_id=chat_id,
-                        media_status="cached_pending",
-                        file_name=fallback_filename or "",
                     )
                     return {
                         "status": "cached_pending",
@@ -488,12 +489,13 @@ class MediaArchiver:
         if not self.db.get_chat(chat_id):
             self.db.upsert_chat(chat_id=chat_id, chat_name=chat_id)
 
-        self.db.upsert_message(
-            message_id=message_id,
-            chat_id=chat_id,
-            media_status="archived",
-            file_name=eff_filename,
-        )
+        if self.db.get_message_timestamp_ms(message_id) is None:
+            self.db.upsert_message(
+                message_id=message_id,
+                chat_id=chat_id,
+                media_status="archived",
+                file_name=eff_filename,
+            )
         record = self.db.register_media(
             media_id=media_id,
             message_id=message_id,
@@ -506,12 +508,6 @@ class MediaArchiver:
             sha256=info["sha256"],
             vault_rel_path=rel_path,
             source_role=source_role,
-        )
-        self.db.upsert_message(
-            message_id=message_id,
-            chat_id=chat_id,
-            media_status="archived",
-            file_name=eff_filename,
         )
         return {"status": "archived", "media": record, "source_role": source_role}
 
@@ -877,76 +873,33 @@ class MediaArchiver:
         cache_root: Path | str | None = None,
         runner=None,
     ) -> dict:
-        """Bridge with line-desktop-mcp encrypted .edb / WAL reader.
+        """Synchronize chats, messages, and E2EE media using the built-in native LINE reader.
 
-        Extracts chats, messages, and key materials, then uses scan_and_archive_line_cache
-        to permanently save media from local LINE cache before expiration.
+        External subprocess bridging has been retired in favor of the built-in snapshot + wxSQLite3
+        engine. An in-process ``runner`` callable is still accepted for deterministic unit tests;
+        ``reader_script`` is retained as an unused keyword parameter for caller compatibility.
         """
-        if reader_script is not None:
-            resolved_reader = Path(reader_script).resolve()
-        else:
-            env_reader = os.environ.get("LINE_VAULT_READER_SCRIPT")
-            if env_reader:
-                resolved_reader = Path(env_reader).resolve()
-            else:
-                resolved_reader = Path("C:/GitHub/line-desktop-mcp/src/extensions/python/line-reader.py").resolve()
-
-        python_exe = os.environ.get("LINE_MCP_PYTHON", sys.executable)
-
+        _ = reader_script
         if cache_root is not None:
             resolved_cache_root = Path(cache_root).resolve()
         else:
             local_appdata = os.environ.get("LOCALAPPDATA", "")
             resolved_cache_root = (
-                Path(local_appdata) / "LINE" / "Data"
+                Path(local_appdata) / "LINE"
                 if local_appdata
                 else Path("vault_data/cache")
             )
 
         if runner is None:
-            env_reader = os.environ.get("LINE_VAULT_READER_SCRIPT")
-            explicit_reader = reader_script or env_reader
-            if not explicit_reader or not Path(explicit_reader).resolve().is_file() or getattr(sys, "frozen", False):
-                # Always use the built-in native Windows LINE Reader Engine by default
-                native_reader = BuiltinLineReader(line_root=resolved_cache_root)
-                return native_reader.run_native_sync(
-                    self,
-                    chat_name=chat_name,
-                    days=days,
-                    analyzer=analyzer,
-                )
+            native_reader = BuiltinLineReader(line_root=resolved_cache_root)
+            return native_reader.run_native_sync(
+                self,
+                chat_name=chat_name,
+                days=days,
+                analyzer=analyzer,
+            )
 
-            def default_runner(action: str, extra_args: list[str]) -> dict:
-                cmd = [python_exe, str(resolved_reader), action, *extra_args]
-                payload = {}
-                if action == "recent":
-                    days_val = int(extra_args[0]) if extra_args and extra_args[0].isdigit() else days
-                    payload = {"action": "recent", "days": days_val}
-                elif action == "messages":
-                    c_name = extra_args[0] if extra_args else (chat_name or "")
-                    days_val = int(extra_args[1]) if len(extra_args) > 1 and extra_args[1].isdigit() else days
-                    payload = {"action": "messages", "chatName": c_name, "days": days_val}
-                input_str = json.dumps(payload)
-                try:
-                    proc = subprocess.run(
-                        cmd,
-                        input=input_str,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        timeout=30,
-                        check=False,
-                    )
-                    out = proc.stdout.strip()
-                    if out:
-                        return json.loads(out)
-                except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
-                    pass
-                return {}
-
-            exec_runner = default_runner
-        else:
-            exec_runner = runner
+        exec_runner = runner
 
         recent_res = exec_runner("recent", [str(days)])
         all_recent: list[dict] = []

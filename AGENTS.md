@@ -5,7 +5,7 @@
 ## 專案定位
 
 本專案為 **Windows 11 / 10 原生純圖形化（Pure GUI）LINE 本地對話與防過期媒體管理中心**。
-核心價值為 E2EE 端對端加密媒體解析、本機快取防過期永久留存、與 `line-desktop-mcp` 加密資料庫讀取引擎整合、本地 FTS5 全文搜尋以及 AI 行動摘要與建議回覆。
+核心價值為 E2EE 端對端加密媒體解析、本機快取防過期永久留存、內建加密資料庫防撕裂快照與桌面視窗互動引擎、本地 FTS5 全文搜尋以及 AI 行動摘要與建議回覆。
 
 - `origin` 是 `SanHsien/line-vault`（預設分支 `main`）。
 - 開發與完整驗收環境為 **Windows 11 + PowerShell**。
@@ -25,7 +25,8 @@
 - **本機引擎與 REST API**：`line_vault/server.py`，基於標準庫 `http.server.ThreadingHTTPServer`，零外部 Web 框架依賴。
 - **E2EE 加密與格式探測**：`line_vault/crypto.py`，符合 LINE Encryption Overview v2.2 規範（HKDF-SHA256、AES-256-CTR、HMAC-SHA256、Magic Bytes 嗅探）。
 - **資料庫與全文檢索**：`line_vault/db.py`，SQLite3 WAL 模式與 FTS5 虛擬資料表。
-- **防過期金庫與 MCP 橋接**：`line_vault/archiver.py`，依據雜湊去重保存原檔，並可介接 `line-desktop-mcp` 的 `line-reader.py`。
+- **防過期媒體金庫**：`line_vault/archiver.py`，依據雜湊去重保存原檔，並呼叫內建 `BuiltinLineReader` 同步本機對話與媒體。
+- **內建穩定快照、版本檢查與桌面互動引擎**：`line_vault/line_snapshot.py`、`line_vault/line_client_compat.py`、`line_vault/line_reader.py`、`line_vault/line_desktop_actor.py`，全數以純 Python 與 Win32 `ctypes` 內建，不透過子行程呼叫或橋接外部程式。
 - **AI 智慧分析引擎**：`line_vault/analyzer.py`，規則式與語意提取截止日、款項、待辦與 3 款回覆草稿。
 - **前端純 GUI 介面**：`line_vault/static/`（`index.html`、`styles.css`、`app.js`），現代深色模式、響應式 3 欄版型與設定視窗。
 - **桌面應用啟動器**：`line_vault/cli.py`，自動探測 Microsoft Edge 或 Chrome 並以 `--app` 獨立無邊框應用程式視窗啟動。

@@ -27,6 +27,8 @@ from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from line_vault.crypto import sniff_media_format
+from line_vault.line_client_compat import inspect_running_line_client
+from line_vault.line_snapshot import SnapshotError, _is_reparse, capture_snapshot
 
 # wxSQLite3 key derivation constants (interoperable with SQLite3MultipleCiphers / wxSQLite3)
 _WX_PADDING = bytes.fromhex("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a")
@@ -74,6 +76,61 @@ def try_deobfuscate_xor_media(raw: bytes) -> bytes:
             return bytes(b ^ key for b in raw)
 
     return raw
+
+
+def sniff_image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Extract ``(width, height)`` from PNG, GIF, JPEG, or WebP headers using stdlib only."""
+    if len(data) < 16:
+        return None
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24 and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        return (int(w), int(h)) if w > 0 and h > 0 else None
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = struct.unpack("<HH", data[6:10])
+        return (int(w), int(h)) if w > 0 and h > 0 else None
+    if data[:4] == b"RIFF" and len(data) >= 30 and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack("<HH", data[26:30])
+            return (w & 0x3FFF, h & 0x3FFF) if (w & 0x3FFF) > 0 and (h & 0x3FFF) > 0 else None
+        if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+            return (w, h)
+    if data[:2] == b"\xff\xd8":
+        idx = 2
+        limit = min(len(data), 256 * 1024)
+        sof_markers = {
+            0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+            0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+        }
+        while idx + 4 <= limit:
+            if data[idx] != 0xFF:
+                idx += 1
+                continue
+            while idx < limit and data[idx] == 0xFF:
+                idx += 1
+            if idx >= limit:
+                break
+            marker = data[idx]
+            idx += 1
+            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                continue
+            if idx + 2 > limit:
+                break
+            seg_len = int.from_bytes(data[idx : idx + 2], "big")
+            if seg_len < 2:
+                break
+            if marker in sof_markers and idx + 7 <= limit:
+                h, w = struct.unpack(">HH", data[idx + 3 : idx + 7])
+                return (int(w), int(h)) if w > 0 and h > 0 else None
+            idx += seg_len
+    return None
 
 
 def _md5(data: bytes) -> bytes:
@@ -325,14 +382,9 @@ def acquire_edb_base_key(
     except OSError:
         return None
 
-    local_appdata = os.environ.get("LOCALAPPDATA", "")
     cache_paths: list[Path] = []
     if vault_dir:
         cache_paths.append(Path(vault_dir) / ".line_locator_cache.json")
-    if local_appdata:
-        cache_paths.append(
-            Path(local_appdata) / "line-desktop-mcp" / "line-reader" / "line-reader-locator-v1.json"
-        )
 
     # 1. Fast warm window check (< 0.05s)
     warm_bk = _try_warm_locator_window(pid, page1_raw, cache_paths)
@@ -461,10 +513,12 @@ def acquire_edb_base_key(
         kernel.CloseHandle(handle)
 
 
-def decrypt_edb_and_wal_to_sqlite(db_path: Path, base_key: bytes) -> bytearray:
-    """Decrypt all 4096-byte pages of db_path and overlay committed .edb-wal frames in memory."""
-    raw = db_path.read_bytes()
-    page_size = 4096
+def decrypt_edb_and_wal_to_sqlite_with_meta(
+    db_path: Path, base_key: bytes
+) -> tuple[bytearray, dict]:
+    """Capture a tear-free encrypted snapshot, decrypt all pages, and overlay validated committed WAL frames."""
+    raw, committed_wal, snapshot_meta = capture_snapshot(db_path, tolerate_invalid_wal=True)
+    page_size = int(snapshot_meta.get("databasePageSize") or 4096)
     num_pages = len(raw) // page_size
     if num_pages < 1:
         raise ValueError("Empty .edb file")
@@ -475,35 +529,42 @@ def decrypt_edb_and_wal_to_sqlite(db_path: Path, base_key: bytes) -> bytearray:
         off = (pno - 1) * page_size
         buf[off : off + page_size] = decrypt_aes_page(raw[off : off + page_size], base_key, pno)
 
-    wal_path = db_path.with_name(db_path.name + "-wal")
-    if wal_path.is_file():
-        try:
-            wraw = wal_path.read_bytes()
-            frame_size = 24 + page_size
-            if len(wraw) >= 32 + frame_size:
-                ws1 = int.from_bytes(wraw[16:20], "big")
-                ws2 = int.from_bytes(wraw[20:24], "big")
-                for foff in range(32, len(wraw) - frame_size + 1, frame_size):
-                    pno = int.from_bytes(wraw[foff : foff + 4], "big")
-                    fs1 = int.from_bytes(wraw[foff + 8 : foff + 12], "big")
-                    fs2 = int.from_bytes(wraw[foff + 12 : foff + 16], "big")
-                    if fs1 == ws1 and fs2 == ws2 and pno >= 1:
-                        fpage = wraw[foff + 24 : foff + frame_size]
-                        dec_page = (
-                            decrypt_edb_page(fpage, base_key, 1)
-                            if pno == 1
-                            else decrypt_aes_page(fpage, base_key, pno)
-                        )
-                        if pno > len(buf) // page_size:
-                            extra_pages = pno - (len(buf) // page_size)
-                            buf.extend(b"\x00" * (extra_pages * page_size))
-                        poff = (pno - 1) * page_size
-                        buf[poff : poff + page_size] = dec_page
-        except (OSError, ValueError):
-            buf = buf
+    if committed_wal:
+        frame_size = 24 + page_size
+        if len(committed_wal) >= 32 + frame_size:
+            ws1 = int.from_bytes(committed_wal[16:20], "big")
+            ws2 = int.from_bytes(committed_wal[20:24], "big")
+            for foff in range(32, len(committed_wal) - frame_size + 1, frame_size):
+                pno = int.from_bytes(committed_wal[foff : foff + 4], "big")
+                fs1 = int.from_bytes(committed_wal[foff + 8 : foff + 12], "big")
+                fs2 = int.from_bytes(committed_wal[foff + 12 : foff + 16], "big")
+                if fs1 == ws1 and fs2 == ws2 and pno >= 1:
+                    fpage = committed_wal[foff + 24 : foff + frame_size]
+                    dec_page = (
+                        decrypt_edb_page(fpage, base_key, 1)
+                        if pno == 1
+                        else decrypt_aes_page(fpage, base_key, pno)
+                    )
+                    if pno > len(buf) // page_size:
+                        extra_pages = pno - (len(buf) // page_size)
+                        buf.extend(b"\x00" * (extra_pages * page_size))
+                    poff = (pno - 1) * page_size
+                    buf[poff : poff + page_size] = dec_page
+
+    # Respect last commitDatabasePages shrinkage if recorded in validated WAL
+    wal_info = snapshot_meta.get("wal") if isinstance(snapshot_meta, dict) else None
+    commit_pages = wal_info.get("commitDatabasePages") if isinstance(wal_info, dict) else None
+    if isinstance(commit_pages, int) and commit_pages >= 1 and commit_pages * page_size < len(buf):
+        del buf[commit_pages * page_size :]
 
     # Switch journal version in header to rollback so sqlite3.deserialize() reads directly in memory
     buf[18:20] = b"\x01\x01"
+    return buf, snapshot_meta
+
+
+def decrypt_edb_and_wal_to_sqlite(db_path: Path, base_key: bytes) -> bytearray:
+    """Decrypt all pages of db_path and overlay committed .edb-wal frames in memory."""
+    buf, _ = decrypt_edb_and_wal_to_sqlite_with_meta(db_path, base_key)
     return buf
 
 
@@ -517,14 +578,27 @@ class BuiltinLineReader:
             local_appdata = os.environ.get("LOCALAPPDATA", "")
             self.root = (Path(local_appdata) / "LINE").resolve() if local_appdata else Path("vault_data/cache").resolve()
 
+    def _resolve_cache_root(self) -> Path:
+        """Resolve the LINE ``Cache`` directory even when ``self.root`` was pointed at ``LINE/Data``."""
+        if (self.root / "Cache").is_dir():
+            return (self.root / "Cache").resolve()
+        if self.root.name.lower() == "data" and (self.root.parent / "Cache").is_dir():
+            return (self.root.parent / "Cache").resolve()
+        return self.root
+
     def discover_databases_and_Wal(self) -> list[Path]:
         """Locate all .edb, .edb-wal, .db, and .sqlite files under the LINE root."""
-        if not self.root.exists():
+        search_root = (
+            self.root.parent
+            if self.root.name.lower() == "cache" and (self.root.parent / "Data").is_dir()
+            else self.root
+        )
+        if not search_root.exists():
             return []
         found: list[Path] = []
         try:
             for ext in ("*.edb", "*.edb-wal", "*.db", "*.sqlite"):
-                for p in self.root.rglob(ext):
+                for p in search_root.rglob(ext):
                     if p.is_file():
                         found.append(p)
         except OSError:
@@ -723,7 +797,7 @@ class BuiltinLineReader:
                 """
             ).fetchall()
 
-        cache_root = self.root / "Cache" if (self.root / "Cache").exists() else self.root
+        cache_root = self._resolve_cache_root()
 
         for raw_chat_id, _last_ts, _msg_cnt in active_rows:
             c_id = str(raw_chat_id)
@@ -881,20 +955,29 @@ class BuiltinLineReader:
                 key_material = info_obj.get("keyMaterial")
                 thumb_path = info_obj.get("thumbPath")
                 downloaded_path = info_obj.get("downloadedPath")
-                local_path = info_obj.get("path") or info_obj.get("originalPath")
+                local_path = (
+                    info_obj.get("path")
+                    or info_obj.get("originalPath")
+                    or info_obj.get("sourceFilePath")
+                )
                 declared_bytes = 0
+                declared_width = 0
+                declared_height = 0
                 try:
                     declared_bytes = int(meta_obj.get("FILE_SIZE") or 0)
                 except (ValueError, TypeError):
                     declared_bytes = 0
 
-                # Also inspect nested MEDIA_CONTENT_INFO for true original file size
-                if declared_bytes == 0 and "MEDIA_CONTENT_INFO" in meta_obj:
+                # Also inspect nested MEDIA_CONTENT_INFO for true original file size and dimensions
+                if "MEDIA_CONTENT_INFO" in meta_obj:
                     mci_raw = meta_obj["MEDIA_CONTENT_INFO"]
                     if isinstance(mci_raw, str) and mci_raw.startswith("{"):
                         try:
                             mci = json.loads(mci_raw)
-                            declared_bytes = int(mci.get("fileSize") or 0)
+                            if declared_bytes == 0:
+                                declared_bytes = int(mci.get("fileSize") or 0)
+                            declared_width = int(mci.get("width") or 0)
+                            declared_height = int(mci.get("height") or 0)
                             if not file_name and mci.get("extension"):
                                 file_name = f"image_{mid}.{mci['extension']}"
                         except (ValueError, TypeError):
@@ -965,6 +1048,13 @@ class BuiltinLineReader:
                 else:
                     initial_status = "none"
 
+                msg_meta: dict[str, int] = {}
+                if declared_bytes > 0:
+                    msg_meta["declared_bytes"] = declared_bytes
+                if declared_width > 0 and declared_height > 0:
+                    msg_meta["width"] = declared_width
+                    msg_meta["height"] = declared_height
+
                 messages_batch.append({
                     "message_id": msg_id,
                     "chat_id": c_id,
@@ -975,6 +1065,7 @@ class BuiltinLineReader:
                     "text_content": str(body_text),
                     "media_status": initial_status,
                     "file_name": file_name,
+                    "raw_metadata": msg_meta,
                 })
 
                 if can_download and has_local_file:
@@ -1060,6 +1151,444 @@ class BuiltinLineReader:
         self._last_max_msg_ts_ms = max_msg_ts_ms
         return chats_synced, messages_synced, media_archived
 
+    def _collect_download_watch_dirs(
+        self,
+        archiver,
+        explicit_download_dir: Path | str | None = None,
+    ) -> list[tuple[Path, bool]]:
+        """Return ``(directory, deep_scan)`` pairs for local LINE download auto-matching."""
+        excluded_roots: list[str] = []
+        for ex in (
+            getattr(archiver, "vault_dir", None),
+            archiver._get_storage_root() if hasattr(archiver, "_get_storage_root") else None,
+        ):
+            if ex is not None:
+                try:
+                    excluded_roots.append(os.path.normcase(os.path.realpath(str(ex))))
+                except OSError:
+                    continue
+
+        settings = archiver.db.get_settings() if hasattr(archiver, "db") and archiver.db else {}
+        configured_dl = str(settings.get("line_download_dir") or "").strip()
+
+        raw_candidates: list[tuple[Path, bool]] = []
+        if explicit_download_dir and str(explicit_download_dir).strip():
+            raw_candidates.append((Path(str(explicit_download_dir).strip()), True))
+        if configured_dl:
+            raw_candidates.append((Path(configured_dl), True))
+
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            home = Path.home()
+            userprofile = Path(os.environ.get("USERPROFILE", str(home)))
+            onedrive = Path(os.environ.get("OneDrive", str(userprofile / "OneDrive")))
+            for base_dl in (userprofile / "Downloads", onedrive / "Downloads", home / "Downloads"):
+                raw_candidates.append((base_dl / "LINE", True))
+                raw_candidates.append((base_dl, False))
+
+        seen: set[str] = set()
+        accepted: list[tuple[Path, bool]] = []
+        for cand_dir, is_deep in raw_candidates:
+            try:
+                st = os.lstat(cand_dir)
+                if _is_reparse(st) or not os.path.isdir(cand_dir):
+                    continue
+                real_norm = os.path.normcase(os.path.realpath(str(cand_dir)))
+            except OSError:
+                continue
+            if real_norm in seen:
+                continue
+            if any(real_norm == ex or real_norm.startswith(ex + os.sep) for ex in excluded_roots):
+                continue
+            seen.add(real_norm)
+            accepted.append((Path(cand_dir), is_deep))
+        return accepted
+
+    def _index_download_files(
+        self,
+        watch_dirs: list[tuple[Path, bool]],
+    ) -> tuple[dict[tuple[str, int], list[dict]], dict[int, list[dict]]]:
+        """Index candidate plaintext files in local download folders by ``(name_lower, size)`` and ``size``."""
+        by_name_size: dict[tuple[str, int], list[dict]] = {}
+        by_size: dict[int, list[dict]] = {}
+        skip_exts = {
+            ".part", ".crdownload", ".tmp", ".ini", ".db", ".sqlite",
+            ".edb", ".edb-wal", ".edb-shm", ".exe", ".dll", ".msi", ".lnk", ".eimg",
+        }
+        recent_cutoff_sec = time.time() - 45 * 86400
+
+        for folder, deep in watch_dirs:
+            inspected = 0
+            cap = 4000 if deep else 1000
+            entries: list[Path] = []
+            try:
+                for p in folder.iterdir():
+                    try:
+                        st = os.lstat(p)
+                    except OSError:
+                        continue
+                    if _is_reparse(st):
+                        continue
+                    if p.is_file():
+                        entries.append(p)
+                    elif deep and p.is_dir():
+                        try:
+                            for sub in p.iterdir():
+                                try:
+                                    sub_st = os.lstat(sub)
+                                except OSError:
+                                    continue
+                                if not _is_reparse(sub_st) and sub.is_file():
+                                    entries.append(sub)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+
+            for fpath in entries:
+                if inspected >= cap:
+                    break
+                if fpath.suffix.lower() in skip_exts:
+                    continue
+                try:
+                    st = fpath.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0 or st.st_size > 200 * 1024 * 1024:
+                    continue
+                if not deep and st.st_mtime < recent_cutoff_sec:
+                    continue
+                inspected += 1
+                rec = {
+                    "path": fpath,
+                    "name_lower": fpath.name.casefold(),
+                    "size": int(st.st_size),
+                    "mtime_ms": int(st.st_mtime * 1000),
+                    "deep_dir": deep,
+                }
+                by_name_size.setdefault((rec["name_lower"], rec["size"]), []).append(rec)
+                by_size.setdefault(rec["size"], []).append(rec)
+
+        return by_name_size, by_size
+
+    def upgrade_pending_originals(
+        self,
+        archiver,
+        *,
+        chat_id: str | None = None,
+        download_dir: Path | str | None = None,
+        conn: sqlite3.Connection | None = None,
+        max_messages: int = 0,
+    ) -> dict:
+        """Promote ``cached_pending`` / ``pending`` messages to full ``archived`` originals.
+
+        Checks three strictly local sources without unofficial network calls:
+        1. Updated local paths in decrypted ``.edb`` (``downloadedPath``, ``path``, ``originalPath``, ``sourceFilePath``).
+        2. Pre-indexed two-level E2EE cache ``Cache/*/<sha1(chat_id)>/m/<hex>/*`` (``declared_bytes + 32`` + HMAC-SHA256).
+        3. Local download directories (``download_dir``, ``line_download_dir``, ``Downloads/LINE``, ``Downloads``)
+           matched by exact ``(fileName, declared_bytes)`` or ``(declared_bytes, media_type, dimensions)``.
+        """
+        pending_rows = archiver.db.list_pending_media_messages(chat_id=chat_id, limit=max_messages)
+        if not pending_rows:
+            return {
+                "status": "ok",
+                "inspected_messages": 0,
+                "upgraded_total": 0,
+                "from_edb_path": 0,
+                "from_e2ee_cache": 0,
+                "from_download_dir": 0,
+                "remaining_pending": 0,
+            }
+
+        owned_conn: sqlite3.Connection | None = None
+        owned_buf: bytearray | None = None
+        active_conn = conn
+        if active_conn is None and self.root.exists():
+            db_files = self.discover_databases_and_Wal()
+            main_edbs = self.find_candidate_main_edbs(db_files)
+            pid = find_line_process_pid()
+            for edb_path in main_edbs:
+                try:
+                    with open(edb_path, "rb") as f:
+                        hdr = f.read(16)
+                except OSError:
+                    continue
+                if hdr == _SQLITE_HEADER:
+                    try:
+                        owned_conn = sqlite3.connect(str(edb_path))
+                        active_conn = owned_conn
+                        break
+                    except sqlite3.Error:
+                        owned_conn = None
+                        continue
+                if not pid:
+                    continue
+                bk = acquire_edb_base_key(pid, edb_path, vault_dir=archiver.vault_dir)
+                if bk is None:
+                    continue
+                try:
+                    owned_buf, _ = decrypt_edb_and_wal_to_sqlite_with_meta(edb_path, bk)
+                    owned_conn = sqlite3.connect(":memory:")
+                    owned_conn.deserialize(bytes(owned_buf))
+                    active_conn = owned_conn
+                    break
+                except (OSError, ValueError, sqlite3.Error, SnapshotError):
+                    if owned_conn is not None:
+                        owned_conn.close()
+                        owned_conn = None
+                    owned_buf = None
+                    continue
+
+        try:
+            # 1. Fetch fresh metadata/info from .edb for pending message IDs when available
+            edb_meta_map: dict[tuple[str, str], tuple[dict, dict]] = {}
+            if active_conn is not None:
+                raw_mids: list[str] = []
+                for row in pending_rows:
+                    cid = str(row["chat_id"])
+                    mid_full = str(row["message_id"])
+                    prefix = f"line_{cid[-8:]}_"
+                    if mid_full.startswith(prefix):
+                        raw_mids.append(mid_full[len(prefix) :])
+                unique_mids = list(dict.fromkeys(m for m in raw_mids if m))
+                for off in range(0, len(unique_mids), 400):
+                    chunk = unique_mids[off : off + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    try:
+                        q_rows = active_conn.execute(
+                            f"SELECT _id, _chatId, _contentMetadata, _contentInfo FROM _message WHERE _id IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                    except sqlite3.Error:
+                        q_rows = []
+                    for r_mid, r_cid, m_raw, i_raw in q_rows:
+                        mo: dict = {}
+                        io_: dict = {}
+                        if isinstance(m_raw, str) and m_raw.startswith("{"):
+                            try:
+                                mo = json.loads(m_raw)
+                            except (ValueError, TypeError):
+                                mo = {}
+                        if isinstance(i_raw, str) and i_raw.startswith("{"):
+                            try:
+                                io_ = json.loads(i_raw)
+                            except (ValueError, TypeError):
+                                io_ = {}
+                        edb_meta_map[(str(r_cid), str(r_mid))] = (mo, io_)
+
+            # 2. Pre-index two-level Cache/*/<chat_hash>/m/<hex>/* by (chat_hash, size)
+            cache_root = self._resolve_cache_root()
+            e2ee_index: dict[tuple[str, int], list[Path]] = {}
+            target_hashes = {
+                hashlib.sha1(str(r["chat_id"]).encode("utf-8")).hexdigest() for r in pending_rows
+            }
+            if cache_root.is_dir():
+                try:
+                    for acct_dir in cache_root.iterdir():
+                        if not acct_dir.is_dir():
+                            continue
+                        for ch in target_hashes:
+                            m_dir = acct_dir / ch / "m"
+                            if not m_dir.is_dir():
+                                continue
+                            try:
+                                for entry in m_dir.iterdir():
+                                    sub_iter = entry.iterdir() if entry.is_dir() else (entry,)
+                                    for mf in sub_iter:
+                                        try:
+                                            if mf.is_file():
+                                                e2ee_index.setdefault((ch, int(mf.stat().st_size)), []).append(mf)
+                                        except OSError:
+                                            continue
+                            except OSError:
+                                continue
+                except OSError:
+                    pass
+
+            # 3. Pre-index local download watch folders
+            watch_dirs = self._collect_download_watch_dirs(archiver, explicit_download_dir=download_dir)
+            dl_by_name_size, dl_by_size = self._index_download_files(watch_dirs)
+            consumed_dl_paths: set[str] = set()
+
+            # Load stored non-secret raw_metadata fallback from vault DB
+            stored_meta_by_id: dict[str, dict] = {}
+            with archiver.db._lock:
+                cur = archiver.db._conn.cursor()
+                ids_all = [str(r["message_id"]) for r in pending_rows]
+                for off in range(0, len(ids_all), 400):
+                    chunk = ids_all[off : off + 400]
+                    ph = ",".join("?" for _ in chunk)
+                    cur.execute(
+                        f"SELECT message_id, raw_metadata FROM messages WHERE message_id IN ({ph});",
+                        chunk,
+                    )
+                    for m_id, rm_str in cur.fetchall():
+                        try:
+                            parsed_rm = json.loads(rm_str or "{}")
+                            if isinstance(parsed_rm, dict):
+                                stored_meta_by_id[str(m_id)] = parsed_rm
+                        except (ValueError, TypeError):
+                            continue
+
+            from_edb_path = 0
+            from_e2ee_cache = 0
+            from_download_dir = 0
+
+            for row in pending_rows:
+                msg_id = str(row["message_id"])
+                c_id = str(row["chat_id"])
+                c_type = str(row.get("content_type") or "image")
+                msg_ts = int(row.get("timestamp_ms") or 0)
+                if archiver.db.has_original_media(msg_id):
+                    continue
+
+                prefix = f"line_{c_id[-8:]}_"
+                raw_mid = msg_id[len(prefix) :] if msg_id.startswith(prefix) else ""
+                mo, io_ = edb_meta_map.get((c_id, raw_mid), ({}, {}))
+                stored_rm = stored_meta_by_id.get(msg_id, {})
+
+                eff_fname = str(
+                    io_.get("fileName") or mo.get("FILE_NAME") or row.get("file_name") or ""
+                ).strip()
+                km = io_.get("keyMaterial")
+                declared_bytes = 0
+                try:
+                    declared_bytes = int(mo.get("FILE_SIZE") or 0)
+                except (ValueError, TypeError):
+                    declared_bytes = 0
+                declared_w = 0
+                declared_h = 0
+                if isinstance(mo.get("MEDIA_CONTENT_INFO"), str) and mo["MEDIA_CONTENT_INFO"].startswith("{"):
+                    try:
+                        mci = json.loads(mo["MEDIA_CONTENT_INFO"])
+                        if declared_bytes == 0:
+                            declared_bytes = int(mci.get("fileSize") or 0)
+                        declared_w = int(mci.get("width") or 0)
+                        declared_h = int(mci.get("height") or 0)
+                        if not eff_fname and mci.get("extension") and raw_mid:
+                            eff_fname = f"image_{raw_mid}.{mci['extension']}"
+                    except (ValueError, TypeError):
+                        pass
+                if declared_bytes <= 0:
+                    declared_bytes = int(stored_rm.get("declared_bytes") or 0)
+                if declared_w <= 0 or declared_h <= 0:
+                    declared_w = int(stored_rm.get("width") or 0)
+                    declared_h = int(stored_rm.get("height") or 0)
+
+                # Source A: local original paths recorded in .edb
+                promoted = False
+                for pkey in ("downloadedPath", "path", "originalPath", "sourceFilePath"):
+                    pval = io_.get(pkey)
+                    if isinstance(pval, str) and pval and Path(pval).is_file():
+                        res_loc = archiver.archive_local_file(
+                            chat_id=c_id,
+                            message_id=msg_id,
+                            source_file=pval,
+                            fallback_filename=eff_fname or None,
+                            source_role="original",
+                        )
+                        if res_loc.get("status") == "archived":
+                            from_edb_path += 1
+                            promoted = True
+                            break
+                if promoted:
+                    continue
+
+                # Source B: pre-indexed 2-level E2EE cache (<acct>/<chat_hash>/m/<hex>/*)
+                if km and declared_bytes > 0:
+                    ch = hashlib.sha1(c_id.encode("utf-8")).hexdigest()
+                    for cand_eimg in e2ee_index.get((ch, declared_bytes + 32), ()):
+                        try:
+                            cand_bytes = cand_eimg.read_bytes()
+                            archiver.archive_encrypted_bytes(
+                                message_id=msg_id,
+                                chat_id=c_id,
+                                encrypted_data=cand_bytes,
+                                material_b64=str(km),
+                                fallback_filename=eff_fname or None,
+                                source_role="original",
+                            )
+                            from_e2ee_cache += 1
+                            promoted = True
+                            break
+                        except (OSError, ValueError, sqlite3.Error):
+                            continue
+                if promoted:
+                    continue
+
+                # Source C: watched or user-selected local download folder
+                matched_dl: Path | None = None
+                synthetic_img_name = bool(re.fullmatch(r"image_\d+\.[A-Za-z0-9]+", eff_fname))
+                if eff_fname and not synthetic_img_name and declared_bytes > 0:
+                    for cand in dl_by_name_size.get((eff_fname.casefold(), declared_bytes), ()):
+                        key_norm = os.path.normcase(str(cand["path"]))
+                        if key_norm not in consumed_dl_paths:
+                            matched_dl = cand["path"]
+                            break
+                elif eff_fname and not synthetic_img_name and declared_bytes <= 0:
+                    # Dedicated LINE / explicit download folder exact filename match when size wasn't declared
+                    for (nm, _sz), clist in dl_by_name_size.items():
+                        if nm == eff_fname.casefold():
+                            deep_cands = [c for c in clist if c["deep_dir"] and os.path.normcase(str(c["path"])) not in consumed_dl_paths]
+                            if len(deep_cands) == 1:
+                                matched_dl = deep_cands[0]["path"]
+                            break
+
+                if matched_dl is None and declared_bytes >= 2048:
+                    size_cands = [
+                        c for c in dl_by_size.get(declared_bytes, ())
+                        if os.path.normcase(str(c["path"])) not in consumed_dl_paths
+                    ]
+                    valid_cands: list[dict] = []
+                    for cand in size_cands:
+                        try:
+                            head = cand["path"].read_bytes()[:65536]
+                        except OSError:
+                            continue
+                        s_info = sniff_media_format(head, cand["path"].name)
+                        if s_info["format"] == "bin":
+                            continue
+                        if c_type in ("image", "video", "audio") and s_info["media_type"] != c_type:
+                            continue
+                        if c_type == "image" and declared_w > 0 and declared_h > 0:
+                            dims = sniff_image_dimensions(head)
+                            if dims is not None and dims != (declared_w, declared_h):
+                                continue
+                        if msg_ts > 0 and not cand["deep_dir"] and cand["mtime_ms"] < msg_ts - 7 * 86400 * 1000:
+                            continue
+                        valid_cands.append(cand)
+                    if valid_cands:
+                        valid_cands.sort(key=lambda c: abs(c["mtime_ms"] - msg_ts) if msg_ts > 0 else 0)
+                        matched_dl = valid_cands[0]["path"]
+
+                if matched_dl is not None:
+                    res_dl = archiver.archive_local_file(
+                        chat_id=c_id,
+                        message_id=msg_id,
+                        source_file=matched_dl,
+                        fallback_filename=eff_fname or matched_dl.name,
+                        source_role="original",
+                    )
+                    if res_dl.get("status") == "archived":
+                        consumed_dl_paths.add(os.path.normcase(str(matched_dl)))
+                        from_download_dir += 1
+
+            upgraded_total = from_edb_path + from_e2ee_cache + from_download_dir
+            remaining = len(archiver.db.list_pending_media_messages(chat_id=chat_id))
+            return {
+                "status": "ok",
+                "inspected_messages": len(pending_rows),
+                "upgraded_total": upgraded_total,
+                "from_edb_path": from_edb_path,
+                "from_e2ee_cache": from_e2ee_cache,
+                "from_download_dir": from_download_dir,
+                "remaining_pending": remaining,
+            }
+        finally:
+            if owned_conn is not None:
+                owned_conn.close()
+            if owned_buf is not None:
+                owned_buf[:] = b"\x00" * len(owned_buf)
+
     def run_native_sync(
         self,
         archiver,
@@ -1112,6 +1641,8 @@ class BuiltinLineReader:
 
         # 1. Try real in-process LINE.exe memory key extraction + wxSQLite3 .edb/.edb-wal decryption
         pid = find_line_process_pid()
+        line_client = inspect_running_line_client(pid)
+        snapshot_meta: dict | None = None
         main_edbs = self.find_candidate_main_edbs(db_files)
         for edb_path in main_edbs:
             try:
@@ -1135,6 +1666,12 @@ class BuiltinLineReader:
                     chats_synced += c_cnt
                     messages_synced += m_cnt
                     media_archived += med_cnt
+                    upg = self.upgrade_pending_originals(
+                        archiver,
+                        conn=conn,
+                        max_messages=250 if is_incremental_run else 0,
+                    )
+                    media_archived += int(upg.get("upgraded_total", 0))
                     max_synced_ts_ms = max(max_synced_ts_ms, getattr(self, "_last_max_msg_ts_ms", 0))
                     decrypted_real_db = True
                     break
@@ -1152,7 +1689,7 @@ class BuiltinLineReader:
             buf = None
             conn = None
             try:
-                buf = decrypt_edb_and_wal_to_sqlite(edb_path, base_key)
+                buf, snapshot_meta = decrypt_edb_and_wal_to_sqlite_with_meta(edb_path, base_key)
                 conn = sqlite3.connect(":memory:")
                 conn.deserialize(bytes(buf))
                 c_cnt, m_cnt, med_cnt = self._sync_decrypted_sqlite_db(
@@ -1166,10 +1703,16 @@ class BuiltinLineReader:
                 chats_synced += c_cnt
                 messages_synced += m_cnt
                 media_archived += med_cnt
+                upg = self.upgrade_pending_originals(
+                    archiver,
+                    conn=conn,
+                    max_messages=800 if is_incremental_run else 0,
+                )
+                media_archived += int(upg.get("upgraded_total", 0))
                 max_synced_ts_ms = max(max_synced_ts_ms, getattr(self, "_last_max_msg_ts_ms", 0))
                 decrypted_real_db = True
                 break
-            except (OSError, ValueError, sqlite3.Error):
+            except (OSError, ValueError, sqlite3.Error, SnapshotError):
                 continue
             finally:
                 if conn is not None:
@@ -1305,6 +1848,8 @@ class BuiltinLineReader:
             "since_ms": effective_since_ms,
             "last_sync_timestamp_ms": max_synced_ts_ms,
             "decrypted_real_db": decrypted_real_db,
+            "line_client": line_client,
+            "snapshot": snapshot_meta,
             "scanned_dir": str(self.root),
             "edb_databases_found": edb_names,
             "files_inspected": files_inspected,

@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 import urllib.parse
 
-_PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
-)
+# PEM private keys are located with bounded header/footer patterns plus ``str.find`` so that
+# inputs with many unterminated BEGIN headers stay linear (CodeQL py/polynomial-redos #14).
+_PRIVATE_KEY_BEGIN_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY-----")
+_PRIVATE_KEY_END_RE = re.compile(r"-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY-----")
+_PRIVATE_KEY_END_PREFIX = "-----END "
 _TOKEN_RE = re.compile(
-    r"(?:Bearer\s+[A-Za-z0-9._\-+/=]{12,}"
+    r"(?:Bearer[ \t]{1,16}[A-Za-z0-9._\-+/=]{12,}"
     r"|sk-[A-Za-z0-9_\-]{16,}"
     r"|AIza[0-9A-Za-z_\-]{28,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
@@ -17,17 +19,22 @@ _TOKEN_RE = re.compile(
 )
 _KV_SECRET_RE = re.compile(
     r"(?i)\b(api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token)"
-    r"(\s*[:=]\s*)(['\"]?)([^\s'\",;]{6,})\3"
+    r"([ \t]{0,16}[:=][ \t]{0,16})(?:\"([^\s\"',;]{6,})\"|'([^\s\"',;]{6,})'|([^\s\"',;]{6,}))"
 )
 _URL_QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:key|api_key|token|access_token|sig|signature)=)([^&\s#]+)"
 )
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*"
+    r"@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}(?![A-Za-z0-9_-])"
+)
 _TW_ID_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z](?:[1289]|[A-D])\d{8}(?![A-Za-z0-9])")
 _CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d{4}[ -]){3}\d{4}(?!\d)|(?<!\d)\d{15,16}(?!\d)")
 _BANK_ACCOUNT_CTX_RE = re.compile(
-    r"(?i)(匯款帳號|銀行帳號|轉帳帳號|帳號|account(?:\s*no\.?|\s*number)?)"
-    r"(\s*[:：]?\s*)(\d[\d\- ]{7,20}\d)"
+    r"(?i)(匯款帳號|銀行帳號|轉帳帳號|帳號|account(?:[ \t]{0,8}(?:no\.?|number))?)"
+    # Whitespace before and after the optional colon is strictly bounded and non-overlapping so
+    # runs of spaces after a label stay O(n) with zero backtracking loops (CodeQL py/polynomial-redos #15).
+    r"([ \t\u3000]{0,16}(?:[:：][ \t\u3000]{0,16})?)(\d[\d\- ]{7,20}\d)"
 )
 _TW_PHONE_RE = re.compile(
     r"(?<!\d)(?:\+?886[- ]?9\d{2}[- ]?\d{3}[- ]?\d{3}"
@@ -51,6 +58,41 @@ def _passes_luhn(digits: str) -> bool:
                 n -= 9
         total += n
     return total % 10 == 0
+
+
+def _redact_private_keys(text: str) -> tuple[str, int]:
+    """Replace complete PEM private-key blocks in linear time.
+
+    Each BEGIN header is paired with the nearest following END footer found via ``str.find``.
+    Once no footer remains after a header, no later header can be closed either, so the scan
+    stops instead of retrying from every subsequent header.
+    """
+    pieces: list[str] = []
+    count = 0
+    pos = 0
+    length = len(text)
+    while pos < length:
+        begin = _PRIVATE_KEY_BEGIN_RE.search(text, pos)
+        if begin is None:
+            break
+        search_at = begin.end()
+        end_match = None
+        while True:
+            idx = text.find(_PRIVATE_KEY_END_PREFIX, search_at)
+            if idx < 0:
+                break
+            end_match = _PRIVATE_KEY_END_RE.match(text, idx)
+            if end_match is not None:
+                break
+            search_at = idx + len(_PRIVATE_KEY_END_PREFIX)
+        if end_match is None:
+            break
+        pieces.append(text[pos : begin.start()])
+        pieces.append("[REDACTED_SECRET]")
+        count += 1
+        pos = end_match.end()
+    pieces.append(text[pos:])
+    return "".join(pieces), count
 
 
 def redact_sensitive_text(text: str) -> tuple[str, dict[str, int]]:
@@ -79,7 +121,8 @@ def redact_sensitive_text(text: str) -> tuple[str, dict[str, int]]:
             counts[category] += n
         return replaced
 
-    out = _sub_count(_PRIVATE_KEY_RE, "[REDACTED_SECRET]", "secret", out)
+    out, key_hits = _redact_private_keys(out)
+    counts["secret"] += key_hits
     out = _sub_count(_TOKEN_RE, "[REDACTED_SECRET]", "secret", out)
 
     def _kv_repl(match: re.Match[str]) -> str:

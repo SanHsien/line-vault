@@ -1590,6 +1590,19 @@ body > *:not(.app-header):not(.main-layout):not(.modal-overlay):not(.toast-conta
   width: fit-content;
 }
 
+.concept-help-badge.badge-amber {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--accent-amber, #f59e0b);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.concept-help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .concept-help-tip {
   padding: 10px 14px;
   border-radius: 8px;
