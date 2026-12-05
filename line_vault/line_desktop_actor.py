@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import contextlib
 import ctypes as ct
+import datetime
 import hashlib
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -59,7 +61,71 @@ _INPUT_KEYBOARD = 1
 _KEYEVENTF_KEYUP = 0x0002
 _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
+_MOUSEEVENTF_WHEEL = 0x0800
 _SW_RESTORE = 9
+
+LINE_MEDIA_RETENTION_DAYS = 30
+_TAIPEI_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def build_message_uia_tokens(
+    timestamp_ms: int,
+    content_type: str,
+    file_name: str = "",
+    sender_name: str = "",
+    *,
+    now_ms: int | None = None,
+) -> dict:
+    """Build Taipei-local date headers, time strings, and type keywords to match LINE's LcListView items."""
+    eff_now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    dt = datetime.datetime.fromtimestamp(max(0, int(timestamp_ms)) / 1000.0, tz=_TAIPEI_TZ)
+    now_dt = datetime.datetime.fromtimestamp(max(0, eff_now_ms) / 1000.0, tz=_TAIPEI_TZ)
+
+    ymd = f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}"
+    date_headers = [
+        f"{dt.year}年{dt.month}月{dt.day}日",
+        f"{dt.month}月{dt.day}日",
+        f"{dt.year}/{dt.month:02d}/{dt.day:02d}",
+        f"{dt.year}/{dt.month}/{dt.day}",
+    ]
+    day_diff = (now_dt.date() - dt.date()).days
+    if day_diff == 0:
+        date_headers.extend(["今天", "Today"])
+    elif day_diff == 1:
+        date_headers.extend(["昨天", "Yesterday"])
+
+    h24 = dt.hour
+    minute = f"{dt.minute:02d}"
+    if h24 == 0:
+        time_tokens = [f"上午 12:{minute}", f"上午 0:{minute}", f"00:{minute}", f"0:{minute}", f"12:{minute} AM"]
+    elif 1 <= h24 < 12:
+        time_tokens = [f"上午 {h24}:{minute}", f"上午 {h24:02d}:{minute}", f"{h24:02d}:{minute}", f"{h24}:{minute} AM"]
+    elif h24 == 12:
+        time_tokens = [f"下午 12:{minute}", f"12:{minute}", f"12:{minute} PM"]
+    else:
+        h12 = h24 - 12
+        time_tokens = [f"下午 {h12}:{minute}", f"下午 {h12:02d}:{minute}", f"{h24:02d}:{minute}", f"{h12}:{minute} PM"]
+
+    ctype = (content_type or "image").strip().lower()
+    if ctype == "image":
+        keywords = ["照片", "圖片", "Photo", "Image"]
+    elif ctype == "video":
+        keywords = ["影片", "Video"]
+    elif ctype == "audio":
+        keywords = ["語音訊息", "語音", "Voice"]
+    elif ctype == "file":
+        keywords = ([file_name.strip()] if file_name and file_name.strip() else []) + ["檔案", "File"]
+    else:
+        keywords = [file_name.strip()] if file_name and file_name.strip() else []
+
+    return {
+        "ymd": ymd,
+        "date_headers": date_headers,
+        "time_tokens": list(dict.fromkeys(time_tokens)),
+        "keywords": list(dict.fromkeys(k for k in keywords if k)),
+        "sender_name": (sender_name or "").strip(),
+        "file_name": (file_name or "").strip(),
+    }
 _GA_ROOT = 2
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
@@ -701,6 +767,265 @@ class Win32LineBackend:
     def press_composer_enter(self, target: LineWindowTarget) -> None:
         self.guarded_chord(target, (), _VK_RETURN)
 
+    def locate_and_click_message_bubble(
+        self,
+        target: LineWindowTarget,
+        *,
+        timestamp_ms: int,
+        content_type: str,
+        file_name: str = "",
+        sender_name: str = "",
+        is_mine: bool = False,
+    ) -> dict:
+        """Locate ``timestamp_ms`` inside LINE's ``ChatMessageView -> LcListView`` via UIA and click it."""
+        tokens = build_message_uia_tokens(
+            timestamp_ms=timestamp_ms,
+            content_type=content_type,
+            file_name=file_name,
+            sender_name=sender_name,
+        )
+        # Hardcoded PowerShell STA UIA inspector; all dynamic inputs arrive exclusively via process environment
+        ps_locator = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+$hwnd = [IntPtr]([int64]$env:LV_HWND)
+$targetYmd = $env:LV_YMD
+$timeTokens = $env:LV_TIME_JSON | ConvertFrom-Json
+$kwTokens = $env:LV_KW_JSON | ConvertFrom-Json
+$sender = $env:LV_SENDER
+$fname = $env:LV_FILENAME
+$nowYear = [int]$env:LV_YEAR
+$todayYmd = $env:LV_TODAY_YMD
+$yesterdayYmd = $env:LV_YESTERDAY_YMD
+
+function Parse-DateHeader([string]$txt) {
+  if (-not $txt) { return "" }
+  $t = $txt.Trim()
+  if ($t -eq "今天" -or $t -eq "Today") { return $todayYmd }
+  if ($t -eq "昨天" -or $t -eq "Yesterday") { return $yesterdayYmd }
+  if ($t -match "^(\d{4})年(\d{1,2})月(\d{1,2})日") {
+    return ("{0:D4}-{1:D2}-{2:D2}" -f [int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+  }
+  if ($t -match "^(\d{1,2})月(\d{1,2})日" -and $t.Length -le 12) {
+    return ("{0:D4}-{1:D2}-{2:D2}" -f $nowYear, [int]$Matches[1], [int]$Matches[2])
+  }
+  return ""
+}
+
+try {
+  $winEl = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  if (-not $winEl) {
+    @{ status = "no_window" } | ConvertTo-Json -Compress
+    exit 0
+  }
+  $clsCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "ChatMessageView")
+  $cmv = $winEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $clsCond)
+  if (-not $cmv) {
+    @{ status = "no_message_view" } | ConvertTo-Json -Compress
+    exit 0
+  }
+  $vr = $cmv.Current.BoundingRectangle
+  $lvCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "LcListView")
+  $lv = $cmv.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $lvCond)
+  if (-not $lv) {
+    @{ status = "no_list_view"; view = @([int]$vr.X, [int]$vr.Y, [int]$vr.Width, [int]$vr.Height) } | ConvertTo-Json -Compress
+    exit 0
+  }
+  $kids = $lv.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  $curDate = ""
+  $earliestDate = ""
+  $bestScore = -1
+  $bestRect = $null
+  foreach ($k in $kids) {
+    $nm = [string]$k.Current.Name
+    $r = $k.Current.BoundingRectangle
+    if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+    $hdrDate = Parse-DateHeader $nm
+    if ($hdrDate) {
+      $curDate = $hdrDate
+      if (-not $earliestDate -or $hdrDate -lt $earliestDate) { $earliestDate = $hdrDate }
+      continue
+    }
+    $matchedTime = $false
+    foreach ($tt in $timeTokens) {
+      if ($tt -and $nm.Contains([string]$tt)) { $matchedTime = $true; break }
+    }
+    if (-not $matchedTime) { continue }
+    if ($curDate -and $curDate -ne $targetYmd) { continue }
+    $score = 10
+    if ($curDate -eq $targetYmd) { $score += 12 }
+    if ($fname -and $nm.Contains($fname)) { $score += 25 }
+    foreach ($kw in $kwTokens) {
+      if ($kw -and $nm.Contains([string]$kw)) { $score += 12; break }
+    }
+    if ($sender -and $sender -ne "我" -and $nm.Contains($sender)) { $score += 6 }
+    if ($score -gt $bestScore) {
+      $bestScore = $score
+      $bestRect = @([int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height)
+    }
+  }
+  if ($bestRect -ne $null) {
+    @{
+      status = "matched"
+      score = $bestScore
+      rect = $bestRect
+      view = @([int]$vr.X, [int]$vr.Y, [int]$vr.Width, [int]$vr.Height)
+      earliest_date = $earliestDate
+    } | ConvertTo-Json -Compress
+  } else {
+    @{
+      status = "not_visible"
+      view = @([int]$vr.X, [int]$vr.Y, [int]$vr.Width, [int]$vr.Height)
+      earliest_date = $earliestDate
+      count = $kids.Count
+    } | ConvertTo-Json -Compress
+  }
+} catch {
+  @{ status = "uia_error" } | ConvertTo-Json -Compress
+}
+"""
+        now_dt = datetime.datetime.now(tz=_TAIPEI_TZ)
+        yesterday_dt = now_dt - datetime.timedelta(days=1)
+        env = os.environ.copy()
+        env.update(
+            {
+                "LV_HWND": str(int(target.hwnd)),
+                "LV_YMD": str(tokens["ymd"]),
+                "LV_TIME_JSON": json.dumps(tokens["time_tokens"], ensure_ascii=False),
+                "LV_KW_JSON": json.dumps(tokens["keywords"], ensure_ascii=False),
+                "LV_SENDER": str(tokens["sender_name"]),
+                "LV_FILENAME": str(tokens["file_name"]),
+                "LV_YEAR": str(now_dt.year),
+                "LV_TODAY_YMD": f"{now_dt.year:04d}-{now_dt.month:02d}-{now_dt.day:02d}",
+                "LV_YESTERDAY_YMD": f"{yesterday_dt.year:04d}-{yesterday_dt.month:02d}-{yesterday_dt.day:02d}",
+            }
+        )
+
+        def _probe_uia() -> dict:
+            try:
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-Sta", "-NonInteractive", "-Command", ps_locator],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=6,
+                    check=False,
+                )
+                out = proc.stdout.strip()
+                if out:
+                    last_line = out.splitlines()[-1].strip()
+                    parsed = json.loads(last_line)
+                    if isinstance(parsed, dict):
+                        return parsed
+            except (subprocess.SubprocessError, OSError, ValueError):
+                pass
+            return {"status": "uia_unavailable"}
+
+        def _wheel_in_view(view_rect: list[int], delta: int) -> None:
+            from ctypes import wintypes as wt
+
+            bounds = self.assert_exact_focus(target)
+            vx, vy, vw, vh = view_rect
+            cx = max(20, min(bounds.w - 20, (vx + vw // 2) - bounds.x))
+            cy = max(60, min(bounds.h - 60, (vy + vh // 2) - bounds.y))
+            abs_x = bounds.x + cx
+            abs_y = bounds.y + cy
+            hit = self._u32.WindowFromPoint(wt.POINT(abs_x, abs_y))
+            root = int(self._u32.GetAncestor(hit, _GA_ROOT) or 0) if hit else 0
+            if root != target.hwnd:
+                return
+            self._u32.SetCursorPos(abs_x, abs_y)
+            time.sleep(0.03)
+
+            class _MOUSEINPUT(ct.Structure):
+                _fields_ = [
+                    ("dx", wt.LONG),
+                    ("dy", wt.LONG),
+                    ("mouseData", wt.DWORD),
+                    ("dwFlags", wt.DWORD),
+                    ("time", wt.DWORD),
+                    ("dwExtraInfo", ct.c_size_t),
+                ]
+
+            class _KEYBDINPUT(ct.Structure):
+                _fields_ = [
+                    ("wVk", wt.WORD),
+                    ("wScan", wt.WORD),
+                    ("dwFlags", wt.DWORD),
+                    ("time", wt.DWORD),
+                    ("dwExtraInfo", ct.c_size_t),
+                ]
+
+            class _INPUTUNION(ct.Union):
+                _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT)]
+
+            class _INPUT(ct.Structure):
+                _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
+
+            self._u32.SendInput.argtypes = [wt.UINT, ct.POINTER(_INPUT), ct.c_int]
+            self._u32.SendInput.restype = wt.UINT
+            arr = (_INPUT * 1)()
+            arr[0].type = _INPUT_MOUSE
+            arr[0].u.mi = _MOUSEINPUT(0, 0, int(delta) & 0xFFFFFFFF, _MOUSEEVENTF_WHEEL, 0, 0)
+            self._u32.SendInput(1, arr, ct.sizeof(_INPUT))
+            time.sleep(0.18)
+
+        # Jump to bottom first (End key in message view) only if not already near latest, then scan upward up to 16 steps
+        for step in range(16):
+            probe = _probe_uia()
+            st = probe.get("status")
+            view = probe.get("view")
+            if st == "matched" and isinstance(probe.get("rect"), list) and isinstance(view, list):
+                rx, ry, rw, rh = [int(v) for v in probe["rect"]]
+                vx, vy, vw, vh = [int(v) for v in view]
+                center_y = ry + rh // 2
+                # If bubble center is clipped above or below ChatMessageView, nudge once and re-read
+                if center_y < vy + 36 and step < 15:
+                    _wheel_in_view([vx, vy, vw, vh], 360)
+                    continue
+                if center_y > vy + vh - 36 and step < 15:
+                    _wheel_in_view([vx, vy, vw, vh], -360)
+                    continue
+                fresh_bounds = self.assert_exact_focus(target)
+                target = LineWindowTarget(
+                    hwnd=target.hwnd,
+                    pid=target.pid,
+                    title=target.title,
+                    class_name=target.class_name,
+                    kind=target.kind,
+                    bounds=fresh_bounds,
+                    minimized=False,
+                )
+                x_ratio = 0.72 if is_mine else 0.30
+                rel_x = max(24, min(fresh_bounds.w - 24, int(rx + rw * x_ratio) - fresh_bounds.x))
+                rel_y = max(48, min(fresh_bounds.h - 48, center_y - fresh_bounds.y))
+                self.guarded_click(target, rel_x, rel_y)
+                return {
+                    "item_clicked": True,
+                    "steps": step + 1,
+                    "ymd": tokens["ymd"],
+                }
+
+            if not isinstance(view, list) or len(view) != 4:
+                break
+            earliest = str(probe.get("earliest_date") or "")
+            if earliest and earliest < tokens["ymd"]:
+                # Overshot earlier than target date; nudge downward and stop if already reversed
+                _wheel_in_view([int(v) for v in view], -480)
+            else:
+                _wheel_in_view([int(v) for v in view], 840)
+
+        return {
+            "item_clicked": False,
+            "steps": 16,
+            "ymd": tokens["ymd"],
+        }
+
     def stage_file_in_open_dialog(self, target: LineWindowTarget, file_path: Path) -> None:
         """Open LINE's Ctrl+O file picker and populate ``Edit1`` without clicking Open."""
         from ctypes import wintypes as wt
@@ -863,6 +1188,65 @@ class BuiltinLineDesktopActor:
                 "chat_id": chat_id,
                 "chat_name": chat_name,
                 "window_kind": target.kind,
+                "hwnd": target.hwnd,
+            }
+
+    def open_message(
+        self,
+        message_id: str,
+        chat_id: str | None = None,
+        *,
+        retention_days: int = LINE_MEDIA_RETENTION_DAYS,
+    ) -> dict:
+        """Open a specific recent image/video/audio/file message in LINE Desktop if within retention."""
+        msg = self.db.get_message(message_id) if hasattr(self.db, "get_message") else None
+        if not msg:
+            raise LineDesktopError("MESSAGE_NOT_FOUND", "在金庫中找不到該筆媒體訊息。")
+
+        resolved_chat_id = str(chat_id or msg.get("chat_id") or "").strip()
+        ts_ms = int(msg.get("timestamp_ms") or 0)
+        now_ms = int(time.time() * 1000)
+        if retention_days > 0 and ts_ms > 0 and (now_ms - ts_ms) > retention_days * 86400 * 1000:
+            raise LineDesktopError(
+                "MEDIA_RETENTION_EXPIRED",
+                f"此媒體訊息已超過 LINE 雲端保存期限（{retention_days} 天），無法再由 LINE 拉取原檔。",
+                details={"timestamp_ms": ts_ms, "retention_days": retention_days},
+            )
+
+        chat, is_name_unique = self._resolve_verified_chat(resolved_chat_id, None)
+        chat_name = str(chat["chat_name"]).strip()
+        content_type = str(msg.get("content_type") or "image").strip().lower()
+        file_name = str(msg.get("file_name") or "").strip()
+        sender_name = str(msg.get("sender_name") or "").strip()
+        sender_id = str(msg.get("sender_id") or "").strip()
+        is_mine = sender_id == "me" or sender_name == "我"
+
+        with hold_line_operation_lock(self.lock_path):
+            target = self.backend.acquire_target(
+                chat_name,
+                require_detached=not is_name_unique,
+            )
+            if target.kind == "main":
+                target = self.backend.select_chat_in_main_window(target, chat_name)
+            loc_res = self.backend.locate_and_click_message_bubble(
+                target,
+                timestamp_ms=ts_ms,
+                content_type=content_type,
+                file_name=file_name,
+                sender_name=sender_name,
+                is_mine=is_mine,
+            )
+            return {
+                "success": True,
+                "status": "MESSAGE_OPENED",
+                "chat_id": resolved_chat_id,
+                "chat_name": chat_name,
+                "message_id": message_id,
+                "content_type": content_type,
+                "window_kind": target.kind,
+                "hwnd": target.hwnd,
+                "item_clicked": bool(loc_res.get("item_clicked", False)),
+                "ymd": loc_res.get("ymd", ""),
             }
 
     def _refresh_local_messages(self, chat_id: str, chat_name: str, since_ms: int) -> list[dict]:

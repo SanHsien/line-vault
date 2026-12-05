@@ -1,10 +1,10 @@
 # Repository Review (Windows 11 Native)
 
 - **Review Date**: 2026-12-05
-- **Review Baseline**: `v1.7.2`
+- **Review Baseline**: `v1.8.0`
 - **Target Repository**: `SanHsien/line-vault`
 - **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
-- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL ReDoS 修補、依賴新鮮度與單一最新 Release `v1.7.2` 全數通過驗證。
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL（0 open alerts）、依賴新鮮度與單一最新 Release `v1.8.0` 全數通過驗證。
 
 ## 審查結論
 
@@ -19,7 +19,8 @@ git rev-parse HEAD -> de7b1b7 (v1.7.2)
 gh repo set-default --view -> SanHsien/line-vault
 python tools\check_dependency_freshness.py -> All declared dependencies are fresh
 pwsh -NoProfile -File tools\dev_check.ps1 -> WINDOWS DEV CHECK GREEN (6 contract tests, 12 docs links OK)
-pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (150 pytest + 12 Node regression tests)
+pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (152 pytest + 13 Node regression tests)
+gh api repos/SanHsien/line-vault/code-scanning/alerts?state=open -> 0 open alerts
 ```
 
 - 全代碼庫無 `os.system`、`shell=True`、`eval(`、`exec(` 或寬泛 `except Exception`／`BaseException`。
@@ -49,5 +50,6 @@ pwsh -NoProfile -File tools\test_product.ps1 -> PRODUCT TESTS GREEN (150 pytest 
 | R-17 | P2 | **內建移植 `line-desktop-mcp` 穩定快照、版本檢查與原生桌面互動（退役外部橋接）**：新增 `line_snapshot.py`、`line_client_compat.py` 與 `line_desktop_actor.py`，移除 `subprocess.run` 外部腳本呼叫、補齊 Python 3.10 `open_sqlite_from_bytes` 歸零暫存檔相容退避，並修補前端 `purgeInjectedExtensionNodes` 漏列 `lineReplyModal` 導致對話框遭誤刪的問題。（修復 commit `22596bc`、`cccedcd`，2026-12-05） |
 | R-18 | P1 | **修復雙層 E2EE 快取原檔漏掃、重同步降級覆寫與待快取半套體驗**：修正 `Cache/<acct>/<sha1(chat_id)>/m/<hex>/*.eimg` 雙層目錄掃描與 `LINE\Data` 兄弟 `Cache` 路徑解析；於 `db.py` 保護已歸檔 `archived` 原檔不被後續重同步降級為 `pending`／`cached_pending`，並在原檔到位時自動淘汰舊 `thumbnail` 列（保留同訊息多筆 `original` 附件）；新增 `upgrade_pending_originals()`、`POST /api/upgrade-originals` 與「⚡ 補齊原檔」一鍵批次下載智慧配對。（修復 commit `22596bc`，2026-12-05） |
 | R-19 | P1 | **修復背景節流自殺導致視窗失聯、225% 高 DPI 點擊偏移與資料夾對話框 `-Sta` 缺失**：移除 `cli.py` 在背景視窗節流 180 秒後誤殺伺服器的計時器，改以固定候選埠序列 `(8765, 18765, 18766, 18767)` 取代隨機 `port=0`；於 `Win32LineBackend` 啟用 Per-Monitor V2 DPI 感知、依 `GetDpiForWindow / 96` 動態縮放座標，並補上最小化還原穩定等待與背景行程前景解鎖；於 `/api/pick-folder` 加入 `-Sta`、`TopMost` 置頂視窗與 120 秒逾時，並讓待快取徽章攜帶所屬 `chat_id`。（修復 commit `de7b1b7`，2026-12-05） |
+| R-20 | P2 | **縮圖優先乾淨介面＋期限內點擊直開 LINE 對應訊息（圖片／影片／聲音／檔案）並於背景自動收回原檔**：前端預設先乾淨呈現縮圖與附件卡片（移除冗餘待快取問號徽章，並修正影片縮圖先前被誤當一般圖片顯示之問題）；新增 `POST /api/line-desktop/open-message` 與 UIA `ChatMessageView -> LcListView` 日期／時間／類型／檔名捲動定位點擊器，30 天保存期限內點選自動喚醒 LINE 開啟該則媒體並排程背景自動升級原檔。（2026-12-05，`v1.8.0`） |
 
 相關技術決策請參見 [`docs/DECISIONS.md`](docs/DECISIONS.md)，發展藍圖見 [`docs/ROADMAP.md`](docs/ROADMAP.md)，代理人指引請參見 [`AGENTS.md`](AGENTS.md)。
