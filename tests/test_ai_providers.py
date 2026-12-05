@@ -154,3 +154,36 @@ def test_http_ai_providers_and_single_message_endpoint(tmp_path: Path, monkeypat
         server.shutdown()
         server.server_close()
         server.db.close()
+
+
+def test_codex_cli_passes_skip_git_repo_check_and_reads_output_file(monkeypatch: pytest.MonkeyPatch):
+    from line_vault.ai_providers import _invoke_local_cli
+
+    captured = {}
+
+    def _fake_which(name: str):
+        return "C:\\fake\\codex.CMD" if name == "codex" else None
+
+    def _fake_run(cmd, **kwargs):
+        captured["cmd"] = list(cmd)
+        out_idx = cmd.index("-o") + 1
+        Path(cmd[out_idx]).write_text('{"analysis":"ok","suggested_reply":"收到"}', encoding="utf-8")
+
+        class _P:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return _P()
+
+    monkeypatch.setattr("line_vault.ai_providers.shutil.which", _fake_which)
+    monkeypatch.setattr("line_vault.ai_providers.subprocess.run", _fake_run)
+
+    text, engine = _invoke_local_cli("cli_codex", "測試訊息")
+    assert engine == "oauth-cli:codex"
+    assert '"analysis":"ok"' in text
+    assert "--skip-git-repo-check" in captured["cmd"]
+    assert "--sandbox" in captured["cmd"]
+    assert "--ephemeral" in captured["cmd"]
+    assert "-m" in captured["cmd"]
+    assert "gpt-5.6-sol" in captured["cmd"]

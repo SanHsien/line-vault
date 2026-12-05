@@ -714,7 +714,14 @@ Add-Type -AssemblyName UIAutomationTypes
 $win = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([int64]$env:LV_HWND))
 if (-not $win) { Write-Output '{"ok":false}'; exit 0 }
 $target = [string]$env:LV_CHAT
-$out = @{ ok = $true; already_open = $false; search_rect = $null; match_rect = $null }
+$out = @{
+  ok = $true
+  already_open = $false
+  search_rect = $null
+  match_rect = $null
+  chats_nav_rect = $null
+  all_tab_rect = $null
+}
 $cmp = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "ChatMessagePanel")))
 if ($cmp) {
   $btns = $cmp.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "LcButton")))
@@ -726,8 +733,31 @@ if ($cmp) {
     }
   }
 }
+# Detect left-rail Chats navigation tab (in case user is currently on Friends/Calls/Keep)
+$allBtns = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "LcButton")))
+$winRect = $win.Current.BoundingRectangle
+foreach ($nb in $allBtns) {
+  $nbn = ([string]$nb.Current.Name).Trim()
+  $nbr = $nb.Current.BoundingRectangle
+  if ($nbr.Width -le 0 -or $nbr.Height -le 0) { continue }
+  if (-not $out.chats_nav_rect -and ($nbr.X - $winRect.X) -lt 90 -and ($nbn -eq "聊天" -or $nbn -eq "Chats" -or $nbn.StartsWith("聊天 ") -or $nbn.StartsWith("Chats "))) {
+    $out.chats_nav_rect = @([int]$nbr.X, [int]$nbr.Y, [int]$nbr.Width, [int]$nbr.Height)
+  }
+}
 $mcp = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "MainChatPanel")))
 if ($mcp) {
+  # Detect "全部" / "All" chat category folder tab so search is not restricted to a single sub-category
+  $mcpBtns = $mcp.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($tb in $mcpBtns) {
+    $tbn = ([string]$tb.Current.Name).Trim()
+    if ($tbn -eq "全部" -or $tbn -eq "All" -or $tbn -eq "聊天室") {
+      $tbr = $tb.Current.BoundingRectangle
+      if ($tbr.Width -gt 16 -and $tbr.Height -gt 14 -and $tbr.Height -lt 60) {
+        $out.all_tab_rect = @([int]$tbr.X, [int]$tbr.Y, [int]$tbr.Width, [int]$tbr.Height)
+        break
+      }
+    }
+  }
   $ed = $mcp.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
   if ($ed) {
     $er = $ed.Current.BoundingRectangle
@@ -741,7 +771,7 @@ if ($mcp) {
     $kids = $lv.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($k in $kids) {
       $kr = $k.Current.BoundingRectangle
-      if ($kr.Height -lt 90 -or $kr.Y -lt $lvr.Y -or ($kr.Y + $kr.Height) -gt ($lvr.Y + $lvr.Height + 20)) { continue }
+      if ($kr.Height -lt 44 -or $kr.Y -lt ($lvr.Y - 4) -or ($kr.Y + $kr.Height) -gt ($lvr.Y + $lvr.Height + 24)) { continue }
       $kn = [string]$k.Current.Name
       if ($kn -and $target -and $kn.Contains($target)) {
         $out.match_rect = @([int]$kr.X, [int]$kr.Y, [int]$kr.Width, [int]$kr.Height)
@@ -781,6 +811,25 @@ $out | ConvertTo-Json -Compress
                 minimized=False,
             )
 
+        # Ensure LINE is on the "聊天 / Chats" view before searching
+        if not info.get("search_rect"):
+            nav_rect = info.get("chats_nav_rect")
+            if isinstance(nav_rect, list) and len(nav_rect) == 4:
+                nx = max(10, (nav_rect[0] + nav_rect[2] // 2) - fresh_init.x)
+                ny = max(10, (nav_rect[1] + nav_rect[3] // 2) - fresh_init.y)
+                self.guarded_click(main_target, nx, ny)
+                time.sleep(max(self.delay_mid_s, 0.25))
+                info = _uia_inspect_chat_panel(chat_name)
+
+        # Ensure the "全部 / All" chat category tab is selected so search covers all categories
+        all_tab = info.get("all_tab_rect")
+        if isinstance(all_tab, list) and len(all_tab) == 4:
+            tx = max(20, (all_tab[0] + all_tab[2] // 2) - fresh_init.x)
+            ty = max(20, (all_tab[1] + all_tab[3] // 2) - fresh_init.y)
+            self.guarded_click(main_target, tx, ty)
+            time.sleep(self.delay_short_s)
+            info = _uia_inspect_chat_panel(chat_name)
+
         scale = self._window_dpi_scale(main_target.hwnd)
         s_rect = info.get("search_rect")
         if isinstance(s_rect, list) and len(s_rect) == 4:
@@ -798,18 +847,31 @@ $out | ConvertTo-Json -Compress
             self.guarded_chord(main_target, (), _VK_DELETE)
             time.sleep(self.delay_short_s)
             self.guarded_chord(main_target, (_VK_CONTROL,), _VK_V)
-            time.sleep(max(self.delay_mid_s, 0.35))
+            time.sleep(max(self.delay_mid_s, 0.45))
 
             after = _uia_inspect_chat_panel(chat_name)
             m_rect = after.get("match_rect")
-            if isinstance(m_rect, list) and len(m_rect) == 4:
-                click_x = max(20, (m_rect[0] + m_rect[2] // 2) - fresh_init.x)
-                click_y = max(40, (m_rect[1] + m_rect[3] // 2) - fresh_init.y)
-            else:
-                click_x = max(80, int(round(196 * scale)))
-                click_y = max(90, int(round(165 * scale)))
+            if not (isinstance(m_rect, list) and len(m_rect) == 4):
+                # Never blind-click or paste into whatever unrelated chat happens to be active!
+                self.guarded_chord(main_target, (_VK_CONTROL,), _VK_A)
+                self.guarded_chord(main_target, (), _VK_DELETE)
+                raise LineDesktopError(
+                    "LINE_CHAT_NOT_FOUND_IN_WINDOW",
+                    f"在 LINE 搜尋結果中找不到目標聊天室「{chat_name}」，已安全中止（不會誤貼到目前開啟的其他對話）。請先確認 LINE 聊天室名稱或手動點開該聊天室後再試。",
+                )
+
+            click_x = max(20, (m_rect[0] + m_rect[2] // 2) - fresh_init.x)
+            click_y = max(40, (m_rect[1] + m_rect[3] // 2) - fresh_init.y)
             self.guarded_click(main_target, click_x, click_y)
-            time.sleep(self.delay_mid_s)
+            time.sleep(max(self.delay_mid_s, 0.35))
+
+            # Post-click safety verification: confirm right-side ChatMessagePanel actually switched to chat_name
+            verified = _uia_inspect_chat_panel(chat_name)
+            if not verified.get("already_open"):
+                raise LineDesktopError(
+                    "LINE_CHAT_SWITCH_UNVERIFIED",
+                    f"點擊後未能確認 LINE 已切換至「{chat_name}」，已安全中止以免誤貼到其他對話。請先在 LINE 手動點開該聊天室後重試。",
+                )
 
         fresh = self.assert_exact_focus(main_target)
         return LineWindowTarget(

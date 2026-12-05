@@ -281,35 +281,76 @@ def _invoke_openrouter(
     return content, f"openrouter:{eff_model}"
 
 
-def _invoke_local_cli(provider_id: str, prompt: str, timeout_s: int = 75) -> tuple[str, str]:
-    cli_map = {
-        "cli_claude": ("claude", lambda exe: [exe, "-p", "--output-format", "text"]),
-        "cli_codex": ("codex", lambda exe: [exe, "exec", "-"]),
-        "cli_gemini": ("gemini", lambda exe: [exe, "-p", ""]),
-    }
-    if provider_id not in cli_map:
+def _invoke_local_cli(provider_id: str, prompt: str, model: str = "", timeout_s: int = 75) -> tuple[str, str]:
+    import tempfile
+
+    if provider_id not in ("cli_claude", "cli_codex", "cli_gemini"):
         raise ValueError(f"Unsupported CLI provider: {provider_id}")
-    exe_name, cmd_builder = cli_map[provider_id]
+    exe_name = {"cli_claude": "claude", "cli_codex": "codex", "cli_gemini": "gemini"}[provider_id]
     exe_path = shutil.which(exe_name)
     if not exe_path:
         raise ValueError(f"本機未偵測到 {exe_name} CLI，請確認已安裝並完成 OAuth 登入。")
 
-    cmd = cmd_builder(exe_path)
+    tmp_out: Path | None = None
+    if provider_id == "cli_claude":
+        cmd = [exe_path, "-p", "--output-format", "text"]
+    elif provider_id == "cli_codex":
+        fd, tmp_name = tempfile.mkstemp(prefix="lv_codex_", suffix=".txt")
+        os.close(fd)
+        tmp_out = Path(tmp_name)
+        eff_model = (model or "").strip()
+        if not eff_model or eff_model == "default":
+            eff_model = "gpt-5.6-sol"
+        cmd = [
+            exe_path,
+            "exec",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--ephemeral",
+            "-m",
+            eff_model,
+            "-c",
+            'model_reasoning_effort="low"',
+            "-o",
+            str(tmp_out),
+            "-",
+        ]
+    else:
+        cmd = [exe_path, "-p", ""]
+
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run(
-        cmd,
-        input=prompt,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout_s,
-        shell=False,
-        creationflags=creationflags,
-    )
-    out = (proc.stdout or "").strip()
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=prompt,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            shell=False,
+            creationflags=creationflags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        if tmp_out and tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        raise ValueError(
+            f"{exe_name} CLI 逾時（超過 {timeout_s} 秒未回應），可能是本機網路連線或 MCP 設定異常，建議改選其他 AI 引擎或 OpenRouter OAuth。"
+        ) from exc
+
+    out = ""
+    if tmp_out is not None:
+        try:
+            if tmp_out.is_file():
+                out = tmp_out.read_text(encoding="utf-8", errors="replace").strip()
+        finally:
+            tmp_out.unlink(missing_ok=True)
+    if not out:
+        out = (proc.stdout or "").strip()
+
     if proc.returncode != 0 and not out:
-        err_msg = (proc.stderr or "").strip()[:240]
+        err_msg = (proc.stderr or "").strip()[:260]
         raise ValueError(f"{exe_name} CLI 執行失敗（exit {proc.returncode}）：{err_msg}")
     return out, f"oauth-cli:{exe_name}"
 
@@ -328,7 +369,7 @@ def invoke_ai_text(
     if pid == "openrouter_oauth":
         return _invoke_openrouter(vault_dir, prompt, model, opener=opener)
     if pid in ("cli_claude", "cli_codex", "cli_gemini"):
-        return _invoke_local_cli(pid, prompt)
+        return _invoke_local_cli(pid, prompt, model=model)
     if pid == "custom_endpoint":
         from line_vault.analyzer import resolve_openai_chat_completions_url
 
