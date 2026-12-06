@@ -8,6 +8,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/SanHsien)
 
+![LINE Vault demo](docs/screenshots/demo.gif)
+
 > **Windows 11 / 10 Native Pure GUI LINE Local Chat & Anti-Expiration Media Vault**  
 > Features LINE E2EE media decryption, automatic `.eimg` local cache decryption & in-window OBS original media archiving, built-in tear-free encrypted DB snapshot reader & desktop window automation, FTS5 full-text search, a 3-tab compact insight panel (click-to-jump highlight & auto-collapsed completed todos), and per-message AI analysis powered by **OpenRouter OAuth PKCE & local OAuth AI CLIs (Claude / Codex / Gemini)**.
 
