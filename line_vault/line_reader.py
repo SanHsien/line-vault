@@ -733,16 +733,69 @@ class BuiltinLineReader:
         except sqlite3.Error:
             pass
 
-        # 2. Build contact map (_mid -> displayName) and group map (_chatMid -> _chatName)
+        # 2. Build contact map (_mid -> displayName) and group map (_chatMid -> chatName)
         contact_names: dict[str, str] = {}
         try:
-            for mid, over_name, disp_name in conn.execute(
-                "SELECT _mid, _displayNameOverridden, _displayName FROM _contact"
-            ).fetchall():
-                if mid:
-                    eff = (over_name or "").strip() or (disp_name or "").strip()
-                    if eff:
-                        contact_names[str(mid)] = eff
+            ct_cols = {r[1] for r in conn.execute("PRAGMA table_info(_contact)").fetchall()}
+            sel_cols = ["_mid", "_displayNameOverridden", "_displayName"]
+            has_phone = "_phoneDisplayName" in ct_cols
+            has_tpd = "_targetProfileDetail" in ct_cols
+            has_fd = "_friendDetail" in ct_cols
+            if has_phone:
+                sel_cols.append("_phoneDisplayName")
+            if has_tpd:
+                sel_cols.append("_targetProfileDetail")
+            if has_fd:
+                sel_cols.append("_friendDetail")
+            for row in conn.execute(f"SELECT {', '.join(sel_cols)} FROM _contact").fetchall():
+                mid = row[0]
+                if not mid:
+                    continue
+                over_name = row[1]
+                disp_name = row[2]
+                idx = 3
+                phone_name = row[idx] if has_phone else None
+                if has_phone:
+                    idx += 1
+                tpd_raw = row[idx] if has_tpd else None
+                if has_tpd:
+                    idx += 1
+                fd_raw = row[idx] if has_fd else None
+
+                eff = (over_name or "").strip() or (disp_name or "").strip()
+                if not eff and isinstance(fd_raw, str) and fd_raw.strip().startswith("{"):
+                    try:
+                        fd_obj = json.loads(fd_raw)
+                        for sub_key in ("user", "bot"):
+                            sub = fd_obj.get(sub_key)
+                            if isinstance(sub, dict):
+                                cand = (
+                                    sub.get("overriddenName")
+                                    or sub.get("displayNameOverridden")
+                                    or sub.get("profileName")
+                                    or sub.get("displayName")
+                                )
+                                if cand and str(cand).strip():
+                                    eff = str(cand).strip()
+                                    break
+                    except (ValueError, TypeError):
+                        pass
+                if not eff and isinstance(tpd_raw, str) and tpd_raw.strip().startswith("{"):
+                    try:
+                        tpd_obj = json.loads(tpd_raw)
+                        cand = (
+                            tpd_obj.get("overriddenName")
+                            or tpd_obj.get("profileName")
+                            or tpd_obj.get("displayName")
+                        )
+                        if cand and str(cand).strip():
+                            eff = str(cand).strip()
+                    except (ValueError, TypeError):
+                        pass
+                if not eff and phone_name and str(phone_name).strip():
+                    eff = str(phone_name).strip()
+                if eff:
+                    contact_names[str(mid)] = eff
         except sqlite3.Error:
             pass
 
@@ -969,6 +1022,16 @@ class BuiltinLineReader:
                 monitored=True,
                 notes="同步自本機 Windows LINE 桌面版資料庫",
             )
+            # Backfill legacy placeholder sender_name ("成員 (u...)") in 1:1 / official chats once real name is known
+            if c_type in ("direct", "official") and not c_name.startswith(("個人_", "官方_")):
+                try:
+                    with archiver.db._lock, archiver.db._conn:
+                        archiver.db._conn.execute(
+                            "UPDATE messages SET sender_name = ? WHERE chat_id = ? AND sender_name LIKE '成員 (%';",
+                            (c_name, c_id),
+                        )
+                except sqlite3.Error:
+                    pass
             chats_synced += 1
             synced_chat_ids.append(c_id)
             resolved_chats.append((c_id, c_name, c_type))
