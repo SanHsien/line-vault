@@ -6,6 +6,7 @@
 [![Platform: Windows 11 / 10 Only](https://img.shields.io/badge/Platform-Windows%2011%20%2F%2010%20Only-0078D4?logo=windows&logoColor=white)](README.md)
 [![Latest release](https://img.shields.io/github/v/release/SanHsien/line-vault)](https://github.com/SanHsien/line-vault/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/SanHsien)
 
 > **Windows 11 / 10 原生純圖形化（Pure GUI）LINE 本地對話與防過期媒體管理中心**  
 > 支援 E2EE 端對端加密媒體解析、`.eimg` 本機快取自動解密與 OBS 期限內原檔自動補齊、內建防撕裂加密資料庫快照解密與桌面視窗互動、FTS5 全文檢索、右側 3 分頁行動儀表板（待辦點擊直跳對話高亮／已完成自動收合），以及支援 **OpenRouter OAuth PKCE 與本機 OAuth AI CLI（Claude / Codex / Gemini）** 的單則訊息深度 AI 分析。
