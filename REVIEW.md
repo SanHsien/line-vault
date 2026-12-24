@@ -1,10 +1,10 @@
 # Repository Review (Windows 11 Native)
 
-- **Review Date**: 2026-12-05
-- **Review Baseline**: `v2.0.0`
+- **Review Date**: 2026-12-25
+- **Review Baseline**: `v2.1.0`
 - **Target Repository**: `SanHsien/line-vault`
 - **Primary Environment**: Windows 11 原生環境、PowerShell 7 / Windows PowerShell 5.1、Python 3.10–3.14、Node.js（前端回歸測試）
-- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL（0 open alerts）、`.eimg` 本機快取自動解密、OBS 期限內原檔自動／按需直連下載、內建相片燈箱、右側欄 3 分頁精簡重設計（待辦／媒體點擊直跳對話高亮、已完成自動收合）、建議草稿「複製回覆／填入 LINE」修復、OpenRouter OAuth PKCE＋本機 OAuth CLI 多模型單則訊息 AI 分析與單一最新 Release `v2.0.0` 全數通過驗證。
+- **Status**: 無未解 P0/P1/P2/P3 程式碼缺陷；CI、CodeQL（0 open alerts）、`.eimg` 本機快取自動解密、OBS 期限內原檔自動／按需直連下載、內建相片燈箱、右側欄 3 分頁精簡重設計（待辦／媒體點擊直跳對話高亮、已完成自動收合）、建議草稿「複製回覆／填入 LINE」修復、OpenRouter OAuth PKCE＋本機 OAuth CLI 多模型單則訊息 AI 分析與單一最新 Release `v2.1.0` 全數通過驗證。
 
 ## 審查結論
 
