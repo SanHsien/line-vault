@@ -111,6 +111,8 @@ document.addEventListener("DOMContentLoaded", () => {
   // State
   let currentChatId = null;
   let centerRequestId = 0;
+  // Paging state of the message list on screen; replaced as a whole by every fresh load.
+  let messagePage = null;
   let insightRequestId = 0;
   let currentChat = null;
   let activeTab = "messages";
@@ -710,7 +712,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  async function loadCenterContent() {
+  async function loadCenterContent(jumpTarget) {
     // Refreshes, filter changes and tab switches all supersede the previous pane request.
     const requestId = ++centerRequestId;
     if (!currentChatId && !globalSearchQuery && activeTab !== "bookmarks") {
@@ -721,7 +723,7 @@ document.addEventListener("DOMContentLoaded", () => {
     centerContent.innerHTML = '<div class="loading-state">載入金庫資料中...</div>';
 
     if (activeTab === "messages") {
-      await loadMessages(requestId, false);
+      await loadMessages(requestId, false, jumpTarget);
     } else if (activeTab === "bookmarks") {
       await loadMessages(requestId, true);
     } else {
@@ -729,8 +731,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  async function loadMessages(requestId, onlyBookmarked) {
-    let url = `/api/messages?limit=0&`;
+  async function loadMessages(requestId, onlyBookmarked, jumpTarget) {
+    let url = `/api/messages?paged=1&limit=200&`;
     if (currentChatId) url += `chat_id=${encodeURIComponent(currentChatId)}&`;
     if (globalSearchQuery) url += `q=${encodeURIComponent(globalSearchQuery)}&`;
     if (dateFrom) url += `date_from=${encodeURIComponent(dateFrom)}&`;
@@ -738,13 +740,63 @@ document.addEventListener("DOMContentLoaded", () => {
     if (onlyBookmarked || activeTab === "bookmarks") url += `bookmarked=1&`;
 
     try {
-      const res = await fetch(url);
+      // A jump target may be older than the newest page: ask for a first page that reaches it.
+      const res = await fetch(jumpTarget ? `${url}include_id=${encodeURIComponent(jumpTarget)}` : url);
       if (!res.ok) throw new Error("載入訊息失敗");
-      const msgs = await res.json();
-      if (requestId === centerRequestId) renderMessages(msgs);
+      const page = await res.json();
+      if (requestId !== centerRequestId) return;
+      messagePage = {
+        url, requestId, loading: false,
+        total: page.total, shown: page.count, nextBefore: page.next_before,
+      };
+      renderMessages(page.messages);
+      loadOlderMessagesIfNearTop();
     } catch (err) {
       if (requestId === centerRequestId) renderCenterLoadError("訊息讀取失敗", err);
     }
+  }
+
+  function loadOlderMessagesIfNearTop() {
+    if (centerContent.scrollTop < 600) return loadOlderMessages();
+  }
+
+  async function loadOlderMessages() {
+    const page = messagePage;
+    if (!page || !page.nextBefore || page.loading || page.requestId !== centerRequestId) return;
+    page.loading = true;
+    const before = page.nextBefore;
+    try {
+      const res = await fetch(`${page.url}before_ts=${before.ts}&before_id=${encodeURIComponent(before.id)}`);
+      if (!res.ok) throw new Error("載入更早訊息失敗");
+      const older = await res.json();
+      if (page !== messagePage || page.requestId !== centerRequestId) return;
+      page.nextBefore = older.next_before;
+      page.shown += older.count;
+      prependMessages(older.messages);
+    } catch (err) {
+      if (page === messagePage && page.requestId === centerRequestId) showToast("載入更早訊息失敗: " + err.message, "❌");
+    } finally {
+      page.loading = false;
+    }
+  }
+
+  function prependMessages(messages) {
+    const list = centerContent.querySelector(".message-list");
+    if (!list) return;
+    const fromBottom = centerContent.scrollHeight - centerContent.scrollTop;
+    // The browser's own scroll anchoring would correct the position a second time.
+    centerContent.style.overflowAnchor = "none";
+    list.prepend(buildMessageRows(messages));
+    centerContent.scrollTop = centerContent.scrollHeight - fromBottom;
+    centerContent.style.overflowAnchor = "";
+    updateMessageCount();
+  }
+
+  function updateMessageCount() {
+    const { shown, total, nextBefore } = messagePage;
+    filterStatusText.textContent = nextBefore
+      ? `已載入最近 ${shown} 則，共 ${total} 則；往上捲動可載入更早訊息`
+      : `共顯示全部 ${shown} 則對話紀錄`;
   }
 
   function renderCenterLoadError(label, error) {
@@ -847,9 +899,16 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    filterStatusText.textContent = `共顯示全部 ${messages.length} 則對話紀錄`;
+    updateMessageCount();
     const list = document.createElement("div");
     list.className = "message-list";
+    list.appendChild(buildMessageRows(messages));
+    centerContent.innerHTML = "";
+    centerContent.appendChild(list);
+    centerContent.scrollTop = centerContent.scrollHeight;
+  }
+
+  function buildMessageRows(messages) {
     const frag = document.createDocumentFragment();
 
     messages.forEach(m => {
@@ -1075,10 +1134,7 @@ document.addEventListener("DOMContentLoaded", () => {
       frag.appendChild(row);
     });
 
-    list.appendChild(frag);
-    centerContent.innerHTML = "";
-    centerContent.appendChild(list);
-    centerContent.scrollTop = centerContent.scrollHeight;
+    return frag;
   }
 
   async function loadMedia(requestId) {
@@ -1221,18 +1277,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let activeInsightTab = "replies";
 
-  function jumpToMessageInChat(msgId, fallbackText) {
-    const doScroll = () => {
-      let targetRow = null;
-      if (msgId) {
-        const rows = centerContent.querySelectorAll(".message-row[data-msg-id]");
-        for (const r of rows) {
-          if (r.getAttribute("data-msg-id") === msgId) {
-            targetRow = r;
-            break;
-          }
-        }
-      }
+  async function jumpToMessageInChat(msgId, fallbackText) {
+    const findRowById = () => [...centerContent.querySelectorAll(".message-row[data-msg-id]")]
+      .find((r) => r.getAttribute("data-msg-id") === msgId) || null;
+    const findRow = () => {
+      let targetRow = msgId ? findRowById() : null;
       if (!targetRow && fallbackText) {
         const needle = String(fallbackText).replace(/\.\.\.$/, "").trim().slice(0, 18);
         if (needle) {
@@ -1245,11 +1294,15 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
       }
+      return targetRow;
+    };
+    const doScroll = (behavior = "smooth") => {
+      const targetRow = findRow();
       if (!targetRow) {
         showToast("目前對話檢視中找不到對應訊息", "⚠️");
         return;
       }
-      targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+      targetRow.scrollIntoView({ behavior, block: "center" });
       targetRow.classList.remove("lv-msg-highlight");
       void targetRow.offsetWidth;
       targetRow.classList.add("lv-msg-highlight");
@@ -1259,10 +1312,23 @@ document.addEventListener("DOMContentLoaded", () => {
     if (activeTab !== "messages") {
       activeTab = "messages";
       viewTabs.forEach((t) => t.classList.toggle("active", t.getAttribute("data-tab") === "messages"));
-      loadCenterContent().then(() => setTimeout(doScroll, 80));
-    } else {
-      doScroll();
+      await loadCenterContent(msgId);
+      setTimeout(() => doScroll("auto"), 80);  // possibly thousands of rows away: no animation
+      return;
     }
+    if (msgId && !findRowById() && messagePage && messagePage.nextBefore) {
+      // Not loaded yet: fetch a page that reaches back to the message, then scroll to it.
+      await loadCenterContent(msgId);
+      setTimeout(() => doScroll("auto"), 80);  // possibly thousands of rows away: no animation
+      return;
+    }
+    // Without an id only the text can identify the message: page back until it shows up.
+    while (!msgId && fallbackText && !findRow() && messagePage && messagePage.nextBefore) {
+      const before = messagePage.nextBefore;
+      await loadOlderMessages();
+      if (!messagePage || messagePage.nextBefore === before) break;
+    }
+    doScroll();
   }
 
   function renderInsight(insight) {
@@ -1536,6 +1602,8 @@ document.addEventListener("DOMContentLoaded", () => {
     globalSearchQuery = "";
     loadCenterContent();
   });
+
+  centerContent.addEventListener("scroll", loadOlderMessagesIfNearTop, { passive: true });
 
   // 4. View Tabs
   viewTabs.forEach(tab => {

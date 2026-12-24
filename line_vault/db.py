@@ -948,6 +948,85 @@ class VaultDB:
         except (ValueError, TypeError, OverflowError):
             return None
 
+    def _message_filter(
+        self,
+        cur: sqlite3.Cursor,
+        query: str,
+        chat_id: str | None,
+        content_type: str | None,
+        date_from: str | None,
+        date_to: str | None,
+        only_bookmarked: bool,
+    ) -> tuple[str, list]:
+        """WHERE clause (alias ``m``) and parameters shared by the full and the paged message queries."""
+        params: list = []
+        where_clauses: list[str] = ["1=1"]
+
+        if chat_id:
+            where_clauses.append("m.chat_id = ?")
+            params.append(chat_id)
+
+        if content_type and content_type != "all":
+            where_clauses.append("m.content_type = ?")
+            params.append(content_type)
+
+        if only_bookmarked:
+            where_clauses.append("m.bookmarked = 1")
+
+        ms_from = self._parse_date_to_ms(date_from, is_end=False) if date_from else None
+        if ms_from is not None:
+            where_clauses.append("m.timestamp_ms >= ?")
+            params.append(ms_from)
+
+        ms_to = self._parse_date_to_ms(date_to, is_end=True) if date_to else None
+        if ms_to is not None:
+            where_clauses.append("m.timestamp_ms <= ?")
+            params.append(ms_to)
+
+        q_clean = query.strip() if query else ""
+
+        # unicode61 treats adjacent Han characters as a single token.
+        # Use a scoped, literal substring search for Han terms regardless of
+        # whether this term has a token match elsewhere in the index.
+        has_han = any(
+            unicodedata.name(ch, "").startswith(("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-"))
+            for ch in q_clean
+        )
+
+        matched_msg_ids = None
+        if q_clean and self.has_fts5 and not has_han:
+            try:
+                # Sanitize for FTS5
+                safe_query = '"' + q_clean.replace('"', '""') + '"'
+                cur.execute(
+                    "SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?;",
+                    (safe_query,),
+                )
+                rows = cur.fetchall()
+                matched_msg_ids = [r[0] for r in rows]
+            except sqlite3.OperationalError:
+                matched_msg_ids = None
+
+        if has_han:
+            where_clauses.append(
+                "(instr(lower(m.text_content), lower(?)) > 0 "
+                "OR instr(lower(m.sender_name), lower(?)) > 0 "
+                "OR instr(lower(m.file_name), lower(?)) > 0)"
+            )
+            params.extend((q_clean, q_clean, q_clean))
+        elif matched_msg_ids:
+            placeholders = ",".join("?" for _ in matched_msg_ids)
+            where_clauses.append(f"m.message_id IN ({placeholders})")
+            params.extend(matched_msg_ids)
+        elif q_clean:
+            like_term = f"%{q_clean}%"
+            where_clauses.append(
+                "(m.text_content LIKE ? OR m.sender_name LIKE ? OR m.file_name LIKE ?)"
+            )
+            params.extend([like_term, like_term, like_term])
+
+        return " AND ".join(where_clauses), params
+
     def search_messages(
         self,
         query: str = "",
@@ -961,153 +1040,161 @@ class VaultDB:
         """Search messages with FTS5 or LIKE fallback and join media information. limit<=0 returns all."""
         with self._lock:
             cur = self._conn.cursor()
-            params: list = []
-            where_clauses: list[str] = ["1=1"]
-
-            if chat_id:
-                where_clauses.append("m.chat_id = ?")
-                params.append(chat_id)
-
-            if content_type and content_type != "all":
-                where_clauses.append("m.content_type = ?")
-                params.append(content_type)
-
-            if only_bookmarked:
-                where_clauses.append("m.bookmarked = 1")
-
-            ms_from = self._parse_date_to_ms(date_from, is_end=False) if date_from else None
-            if ms_from is not None:
-                where_clauses.append("m.timestamp_ms >= ?")
-                params.append(ms_from)
-
-            ms_to = self._parse_date_to_ms(date_to, is_end=True) if date_to else None
-            if ms_to is not None:
-                where_clauses.append("m.timestamp_ms <= ?")
-                params.append(ms_to)
-
-            q_clean = query.strip() if query else ""
-
-            # unicode61 treats adjacent Han characters as a single token.
-            # Use a scoped, literal substring search for Han terms regardless of
-            # whether this term has a token match elsewhere in the index.
-            has_han = any(
-                unicodedata.name(ch, "").startswith(("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-"))
-                for ch in q_clean
+            where_sql, params = self._message_filter(
+                cur, query, chat_id, content_type, date_from, date_to, only_bookmarked
             )
-
-            matched_msg_ids = None
-            if q_clean and self.has_fts5 and not has_han:
-                try:
-                    # Sanitize for FTS5
-                    safe_query = '"' + q_clean.replace('"', '""') + '"'
-                    cur.execute(
-                        "SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?;",
-                        (safe_query,),
-                    )
-                    rows = cur.fetchall()
-                    matched_msg_ids = [r[0] for r in rows]
-                except sqlite3.OperationalError:
-                    matched_msg_ids = None
-
-            if has_han:
-                where_clauses.append(
-                    "(instr(lower(m.text_content), lower(?)) > 0 "
-                    "OR instr(lower(m.sender_name), lower(?)) > 0 "
-                    "OR instr(lower(m.file_name), lower(?)) > 0)"
-                )
-                params.extend((q_clean, q_clean, q_clean))
-            elif matched_msg_ids:
-                placeholders = ",".join("?" for _ in matched_msg_ids)
-                where_clauses.append(f"m.message_id IN ({placeholders})")
-                params.extend(matched_msg_ids)
-            elif q_clean:
-                like_term = f"%{q_clean}%"
-                where_clauses.append(
-                    "(m.text_content LIKE ? OR m.sender_name LIKE ? OR m.file_name LIKE ?)"
-                )
-                params.extend([like_term, like_term, like_term])
-
-            where_sql = " AND ".join(where_clauses)
             limit_clause = "LIMIT ?" if limit and limit > 0 else ""
-            sql = f"""
-                SELECT
-                    m.message_id,
-                    m.chat_id,
-                    c.chat_name,
-                    m.sender_id,
-                    m.sender_name,
-                    m.timestamp_ms,
-                    m.content_type,
-                    m.text_content,
-                    m.media_status,
-                    m.file_name,
-                    m.raw_metadata,
-                    m.bookmarked,
-                    m.created_at,
-                    COALESCE(mf.media_id, mf_stk.media_id) AS media_id,
-                    COALESCE(mf.media_type, mf_stk.media_type) AS media_type,
-                    COALESCE(mf.vault_rel_path, mf_stk.vault_rel_path) AS vault_rel_path,
-                    COALESCE(mf.mime_type, mf_stk.mime_type) AS mime_type,
-                    COALESCE(mf.format_name, mf_stk.format_name) AS format_name,
-                    COALESCE(mf.size_bytes, mf_stk.size_bytes) AS media_size_bytes,
-                    COALESCE(mf.sha256, mf_stk.sha256) AS media_sha256,
-                    COALESCE(mf.source_role, mf_stk.source_role) AS source_role,
-                    at.transcript_text AS transcript_text,
-                    me.extracted_json AS extracted_json
-                FROM messages m
-                LEFT JOIN chats c ON m.chat_id = c.chat_id
-                LEFT JOIN media_files mf
-                    ON m.message_id = mf.message_id
-                   AND (
-                       mf.source_role != 'thumbnail'
-                       OR NOT EXISTS (
-                           SELECT 1
-                           FROM media_files mf2
-                           WHERE mf2.message_id = m.message_id
-                             AND mf2.source_role != 'thumbnail'
-                       )
-                   )
-                LEFT JOIN media_files mf_stk
-                    ON mf.media_id IS NULL
-                   AND m.content_type = 'sticker'
-                   AND m.file_name != ''
-                   AND mf_stk.media_id = (
-                       SELECT s.media_id
-                       FROM media_files s
-                       WHERE s.source_role = 'sticker' AND s.file_name = m.file_name
-                       LIMIT 1
-                   )
-                LEFT JOIN audio_transcripts at
-                    ON COALESCE(mf.media_id, mf_stk.media_id) = at.media_id
-                LEFT JOIN media_extractions me
-                    ON COALESCE(mf.media_id, mf_stk.media_id) = me.media_id
-                WHERE {where_sql}
-                ORDER BY m.timestamp_ms ASC
-                {limit_clause};
-            """
             if limit and limit > 0:
                 params.append(limit)
-            cur.execute(sql, params)
-            rows = cur.fetchall()
+            return self._select_messages(cur, where_sql, params, limit_clause)
 
-            results = []
-            for r in rows:
-                d = dict(r)
-                d["bookmarked"] = bool(d.get("bookmarked", 0))
+    def page_messages(
+        self,
+        query: str = "",
+        chat_id: str | None = None,
+        content_type: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        only_bookmarked: bool = False,
+        limit: int = 200,
+        before: tuple[int, str] | None = None,
+        include_id: str | None = None,
+    ) -> dict:
+        """Newest matching messages first, one page at a time; each page is returned oldest to newest.
+
+        ``before`` is the ``next_before`` of the previous page. ``include_id`` widens the first page so
+        that it reaches back to that message. Pages are cut by message, so a message with several
+        media rows is never split across two pages.
+        """
+        limit = max(1, int(limit))
+        with self._lock:
+            cur = self._conn.cursor()
+            where_sql, params = self._message_filter(
+                cur, query, chat_id, content_type, date_from, date_to, only_bookmarked
+            )
+            total = None
+            if before is None:
+                total = cur.execute(
+                    f"SELECT COUNT(*) FROM messages m WHERE {where_sql};", params
+                ).fetchone()[0]
+                target = include_id and cur.execute(
+                    "SELECT timestamp_ms, message_id FROM messages WHERE message_id = ?;", (include_id,)
+                ).fetchone()
+                if target:
+                    newer = cur.execute(
+                        f"SELECT COUNT(*) FROM messages m WHERE {where_sql} "
+                        "AND (m.timestamp_ms, m.message_id) >= (?, ?);",
+                        [*params, target[0], target[1]],
+                    ).fetchone()[0]
+                    limit = max(limit, newer + 20)
+            else:
+                where_sql += " AND (m.timestamp_ms, m.message_id) < (?, ?)"
+                params.extend(before)
+            keys = cur.execute(
+                f"SELECT m.timestamp_ms, m.message_id FROM messages m WHERE {where_sql} "
+                "ORDER BY m.timestamp_ms DESC, m.message_id DESC LIMIT ?;",
+                [*params, limit + 1],
+            ).fetchall()
+            has_more = len(keys) > limit
+            keys = keys[:limit]
+            rows = []
+            if keys:
+                oldest, newest = tuple(keys[-1]), tuple(keys[0])
+                rows = self._select_messages(
+                    cur,
+                    where_sql
+                    + " AND (m.timestamp_ms, m.message_id) >= (?, ?)"
+                    + " AND (m.timestamp_ms, m.message_id) <= (?, ?)",
+                    [*params, *oldest, *newest],
+                )
+            return {
+                "messages": rows,
+                "total": total,
+                "count": len(keys),
+                "has_more": has_more,
+                "next_before": {"ts": keys[-1][0], "id": keys[-1][1]} if has_more else None,
+            }
+
+    def _select_messages(
+        self, cur: sqlite3.Cursor, where_sql: str, params: list, limit_clause: str = ""
+    ) -> list[dict]:
+        sql = f"""
+            SELECT
+                m.message_id,
+                m.chat_id,
+                c.chat_name,
+                m.sender_id,
+                m.sender_name,
+                m.timestamp_ms,
+                m.content_type,
+                m.text_content,
+                m.media_status,
+                m.file_name,
+                m.raw_metadata,
+                m.bookmarked,
+                m.created_at,
+                COALESCE(mf.media_id, mf_stk.media_id) AS media_id,
+                COALESCE(mf.media_type, mf_stk.media_type) AS media_type,
+                COALESCE(mf.vault_rel_path, mf_stk.vault_rel_path) AS vault_rel_path,
+                COALESCE(mf.mime_type, mf_stk.mime_type) AS mime_type,
+                COALESCE(mf.format_name, mf_stk.format_name) AS format_name,
+                COALESCE(mf.size_bytes, mf_stk.size_bytes) AS media_size_bytes,
+                COALESCE(mf.sha256, mf_stk.sha256) AS media_sha256,
+                COALESCE(mf.source_role, mf_stk.source_role) AS source_role,
+                at.transcript_text AS transcript_text,
+                me.extracted_json AS extracted_json
+            FROM messages m
+            LEFT JOIN chats c ON m.chat_id = c.chat_id
+            LEFT JOIN media_files mf
+                ON m.message_id = mf.message_id
+               AND (
+                   mf.source_role != 'thumbnail'
+                   OR NOT EXISTS (
+                       SELECT 1
+                       FROM media_files mf2
+                       WHERE mf2.message_id = m.message_id
+                         AND mf2.source_role != 'thumbnail'
+                   )
+               )
+            LEFT JOIN media_files mf_stk
+                ON mf.media_id IS NULL
+               AND m.content_type = 'sticker'
+               AND m.file_name != ''
+               AND mf_stk.media_id = (
+                   SELECT s.media_id
+                   FROM media_files s
+                   WHERE s.source_role = 'sticker' AND s.file_name = m.file_name
+                   LIMIT 1
+               )
+            LEFT JOIN audio_transcripts at
+                ON COALESCE(mf.media_id, mf_stk.media_id) = at.media_id
+            LEFT JOIN media_extractions me
+                ON COALESCE(mf.media_id, mf_stk.media_id) = me.media_id
+            WHERE {where_sql}
+            ORDER BY m.timestamp_ms ASC, m.message_id ASC
+            {limit_clause};
+        """
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+
+        results = []
+        for r in rows:
+            d = dict(r)
+            d["bookmarked"] = bool(d.get("bookmarked", 0))
+            try:
+                d["raw_metadata"] = json.loads(d.get("raw_metadata") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                d["raw_metadata"] = {}
+            raw_ext = d.pop("extracted_json", None)
+            if raw_ext:
                 try:
-                    d["raw_metadata"] = json.loads(d.get("raw_metadata") or "{}")
+                    d["extracted_fields"] = json.loads(raw_ext)
                 except (json.JSONDecodeError, TypeError):
-                    d["raw_metadata"] = {}
-                raw_ext = d.pop("extracted_json", None)
-                if raw_ext:
-                    try:
-                        d["extracted_fields"] = json.loads(raw_ext)
-                    except (json.JSONDecodeError, TypeError):
-                        d["extracted_fields"] = None
-                else:
                     d["extracted_fields"] = None
-                results.append(d)
-            return results
+            else:
+                d["extracted_fields"] = None
+            results.append(d)
+        return results
 
     def list_pending_media_messages(
         self,

@@ -15,6 +15,7 @@ A Windows 11 / 10 native, pure-GUI local vault for LINE chats and expiring media
 ## Mid term: when a condition holds
 | Item | Trigger | Acceptance | Suggested executor | Evidence |
 | --- | --- | --- | --- | --- |
+| Time each stage of a real vault sync (source scan, database writes, chat analysis, media scan, rendering), then decide which one to optimise | The installed release includes paged message loading | Milliseconds for all five stages; first build, no-change resync, small update and interrupted run lose nothing and duplicate nothing | Maintainer runs it, agent analyses | `docs/DECISIONS.md` ADR-014 |
 | Patrol and archive through Windows Task Scheduler even when LINE Vault is not running | Media actually expires unarchived because the app was closed; pass the Windows three-question check first (does the detector live and die with what it watches, does an existing mechanism already provide it) | The Task Scheduler entry is created and removed with one GUI click; with the GUI closed, incremental archiving succeeds; no leftovers after removal; the existing `VaultAutoUpdater` only patrols while the process runs, so the new mechanism must not sync the same files twice | Claude Opus | `line_vault/server.py` (`VaultAutoUpdater`); the scheduled-backup item in "Future visions" of the old roadmap |
 
 ## Deliberately not doing

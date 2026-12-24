@@ -18,11 +18,14 @@ function harness() {
     centerContent, centerRequestId: 0, currentChatId: "A", activeTab: "messages",
     globalSearchQuery: "", dateFrom: "", dateTo: "",
     renderOnboardingGuide: () => { centerContent.innerHTML = "onboarding"; },
+    messagePage: null,
+    loadOlderMessagesIfNearTop: () => {},
     renderMessages: x => { centerContent.innerHTML = x[0]; },
     renderMediaGrid: x => { centerContent.innerHTML = x[0]; },
     document: { createElement: () => ({}) },
     fetch: url => new Promise(resolve => pending.push({
-      url, succeed: text => resolve({ok: true, json: async () => [text]}),
+      url, succeed: text => resolve({ok: true, json: async () => url.startsWith("/api/messages")
+        ? { messages: [text], count: 1, total: 1, next_before: null } : [text]}),
       fail: () => resolve({ok: false}),
     })),
   });
@@ -89,6 +92,74 @@ test("current errors are shown; later refresh recovers", async () => {
   pending[1].succeed("recovered");
   await second;
   assert.equal(pane(), "recovered");
+});
+
+function pagingHarness() {
+  const pending = [];
+  const toasts = [];
+  const prepended = [];
+  const centerContent = { scrollTop: 0, scrollHeight: 1000 };
+  const context = vm.createContext({
+    centerContent, centerRequestId: 1, encodeURIComponent,
+    messagePage: { url: "/api/messages?paged=1&chat_id=A&", requestId: 1, loading: false, total: 500, shown: 200, nextBefore: { ts: 5, id: "m 5" } },
+    prependMessages: rows => prepended.push(...rows),
+    showToast: text => toasts.push(text),
+    fetch: url => new Promise(resolve => pending.push({
+      url,
+      succeed: (messages, next_before) => resolve({ ok: true, json: async () => ({ messages, count: messages.length, total: null, next_before }) }),
+      fail: () => resolve({ ok: false }),
+    })),
+  });
+  vm.runInContext(["loadOlderMessagesIfNearTop", "loadOlderMessages"].map(appFunction).join("\n"), context);
+  return { context, pending, prepended, toasts, centerContent };
+}
+
+test("a chat asks for its newest page instead of the whole history", () => {
+  const { context, pending } = harness();
+  context.loadCenterContent();
+  assert.match(pending[0].url, /paged=1/);
+  assert.doesNotMatch(pending[0].url, /limit=0/);
+  context.loadCenterContent("old message");
+  assert.match(pending[1].url, /include_id=old%20message/);
+});
+
+test("scrolling near the top loads each older page once and stops at the start", async () => {
+  const { context, pending, prepended, centerContent } = pagingHarness();
+  centerContent.scrollTop = 5000;
+  context.loadOlderMessagesIfNearTop();
+  assert.equal(pending.length, 0);
+  centerContent.scrollTop = 100;
+  const first = context.loadOlderMessagesIfNearTop();
+  context.loadOlderMessagesIfNearTop();
+  assert.equal(pending.length, 1, "a page already on its way must not be requested again");
+  assert.match(pending[0].url, /before_ts=5&before_id=m%205/);
+  pending[0].succeed(["m3", "m4"], null);
+  await first;
+  assert.deepEqual(prepended, ["m3", "m4"]);
+  assert.equal(context.messagePage.shown, 202);
+  await context.loadOlderMessagesIfNearTop();
+  assert.equal(pending.length, 1);
+});
+
+test("an older page that arrives after switching chats is dropped", async () => {
+  const { context, pending, prepended } = pagingHarness();
+  const late = context.loadOlderMessages();
+  context.centerRequestId = 2;
+  pending[0].succeed(["from A"], null);
+  await late;
+  assert.deepEqual(prepended, []);
+});
+
+test("a failed older page is reported and can be retried", async () => {
+  const { context, pending, prepended, toasts } = pagingHarness();
+  const failed = context.loadOlderMessages();
+  pending[0].fail();
+  await failed;
+  assert.equal(toasts.length, 1);
+  const retry = context.loadOlderMessages();
+  pending[1].succeed(["m4"], null);
+  await retry;
+  assert.deepEqual(prepended, ["m4"]);
 });
 
 function insightHarness() {

@@ -688,6 +688,28 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 0
 
+            if query.get("paged", ["0"])[0] == "1":
+                before = None
+                before_id = query.get("before_id", [None])[0]
+                if before_id is not None:
+                    try:
+                        before = (int(query.get("before_ts", [""])[0]), before_id)
+                    except ValueError:
+                        return self._send_error("Invalid before_ts", status=400)
+                return self._send_json(
+                    self.db.page_messages(
+                        query=q_text,
+                        chat_id=chat_id,
+                        content_type=c_type,
+                        date_from=d_from,
+                        date_to=d_to,
+                        only_bookmarked=only_bm,
+                        limit=min(limit, 1000) if limit > 0 else 200,
+                        before=before,
+                        include_id=query.get("include_id", [None])[0],
+                    )
+                )
+
             msgs = self.db.search_messages(
                 query=q_text,
                 chat_id=chat_id,
