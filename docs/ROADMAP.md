@@ -26,7 +26,7 @@ Windows 11 / 10 原生純 GUI 的 LINE 本地對話與防過期媒體金庫（E2
 | 未經使用者逐次確認就背景自動發送 LINE 訊息 | 預設僅將草稿填入 LINE 輸入框（`mode="stage"`）；唯有使用者於對話框明確勾選確認時才送出並驗證本機 `.edb` 回執與冪等鍵（ADR-013） | 不重新考慮未確認背景自動發送 |
 | 要求使用者自己去聊天室翻找媒體來補齊快取，或讓前端露出破圖 | 改採「先乾淨顯示縮圖／卡片，30 天期限內點選自動開啟 LINE 該則媒體並於背景收回原檔」＋LINE 批次下載智慧配對，逾期項目直接檢視永久縮圖不破圖（`AGENTS.md:45-50`） | LINE 取消桌面視窗介面且快取目錄結構改變到無法關聯 |
 | 引入 FastAPI、Flask、Electron 等外部 Web／桌面框架 | 零依賴、雙擊即啟動是產品賣點，也縮小攻擊面（`docs/DECISIONS.md` ADR-001） | 標準庫 `http.server` 無法滿足需求且有具體量測 |
-| 保留多個舊 Release／Tag | 維護者的單一最新 Release／Tag 政策（`AGENTS.md:13`）；最新版是 v2.1.0，前一版 v2.0.0 待維護者同意後刪除 | 維護者改變發布政策 |
+| 保留多個舊 Release／Tag | 維護者的單一最新 Release／Tag 政策（`AGENTS.md:13`）；最新版是 v2.1.0，前一版 v2.0.0 已於 2026-12-25 刪除 | 維護者改變發布政策 |
 
 ## 維護方式
 自有 repo，直接在 `main` 上工作，不開分支與 PR。依賴由 Dependabot（pip、github-actions 每週）與每週一的 `Dependency freshness` 追蹤；合併前 `pwsh -NoProfile -File tools\dev_check.ps1`（compileall、ruff、契約測試、文件連結）與 `pwsh -NoProfile -File tools\test_product.ps1`（產品測試）全綠，CI 在 Windows 上跑 Python 3.10–3.14。中英文件（`README`、本檔）同一個 commit 改。修 `REVIEW.md` 列的問題時回註修復 commit 與日期。查現況：`gh issue list -R SanHsien/line-vault`、`gh api "repos/SanHsien/line-vault/code-scanning/alerts?state=open"`、`gh run list -R SanHsien/line-vault -b main -L 8`。
